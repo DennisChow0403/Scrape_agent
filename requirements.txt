@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+requests
+python-dotenv
+pydantic
+beautifulsoup4
+certifi
+urllib3
+openai
+python-dotenv
