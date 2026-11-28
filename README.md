@@ -259,6 +259,13 @@ What it showed on TSLA FY2025 and AAPL FY2026 Q3:
   closest reporting period.
 - For 20-F/40-F filers, quarterly periods are estimated from the fiscal year end,
   and numbers come from 6-K exhibits read by the agent.
+- A ticker resolves only against SEC's list of current tickers. One that changed
+  (BK is now BNY, FI is FISV) or left the exchange (SEM, FAT) returns nothing
+  rather than a guess; an earlier version fell back to name prefixes and turned
+  SEM into Sempra, FAT into Fatpipe, BK into BKV and TA into Target. A query
+  written like a ticker never falls back to names, and a name must match whole
+  leading words. Pass the CIK for a company that has delisted or been renamed;
+  it always resolves.
 - After a holding-company reorganization the ticker points at the new registrant
   (Exxon Mobil in 2026), whose filings start at the reorganization. The report
   says so; pass the predecessor's CIK for earlier periods.

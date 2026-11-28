@@ -44,6 +44,14 @@ def norm_name(name: str) -> str:
     return " ".join(_NAME_NOISE.sub(" ", name).split())
 
 
+_TICKER_RE = re.compile(r"^[A-Z]{1,5}([.-][A-Z]{1,2})?$")
+
+
+def looks_like_ticker(query: str) -> bool:
+    """Written like a ticker: one upper-case word of up to five letters (BRK.B allowed)."""
+    return bool(_TICKER_RE.match(query.strip()))
+
+
 def _to_date(value: str | None) -> date | None:
     if not value:
         return None
@@ -159,7 +167,14 @@ class SecClient:
         return list(data.values())
 
     def lookup(self, query: str) -> CompanyId | None:
-        """Accepts a ticker (AAPL, BRK.B), a CIK (320193 or 0000320193) or a company name."""
+        """Accepts a ticker (AAPL, BRK.B), a CIK (320193 or 0000320193) or a company name.
+
+        A CIK always resolves, even for a company that has since delisted. A ticker must
+        match exactly: SEC's list holds current tickers only, so a delisted one (SEM, FAT)
+        is simply absent, and guessing from it is how SEM once resolved to Sempra and FAT to
+        Fatpipe -- a real company's real data, just the wrong company's. So a query written
+        like a ticker never falls back to names, and a name only matches whole leading words.
+        """
         q = query.strip()
         if q.isdigit():
             cik = int(q)
@@ -174,13 +189,15 @@ class SecClient:
         for row in rows:
             if row["ticker"].upper() == ticker:
                 return CompanyId(row["cik_str"], row["ticker"], row["title"])
+        if looks_like_ticker(q):
+            return None
 
         target = norm_name(q)
         if not target:
             return None
         exact = [r for r in rows if norm_name(r["title"]) == target]
-        starts = [r for r in rows if norm_name(r["title"]).startswith(target)]
-        pool = exact or starts
+        leading = [r for r in rows if norm_name(r["title"]).startswith(target + " ")]
+        pool = exact or leading
         if not pool:
             return None
         best = min(pool, key=lambda r: len(r["title"]))

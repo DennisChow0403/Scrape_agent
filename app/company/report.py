@@ -13,7 +13,7 @@ from app.company.indicators import DEFAULT_INDICATORS, resolve_indicator
 from app.company.ladder import Budget, Context, Settings
 from app.company.models import CompanyInfo, CompanyReport, MarketData
 from app.company.periods import parse_period
-from app.company.sec import SecClient
+from app.company.sec import SecClient, looks_like_ticker
 from app.company.seeking_alpha import SeekingAlpha, crosscheck
 from app.company.xbrl import FactBook, estimated_period, resolve_period
 
@@ -50,7 +50,12 @@ def build_report(company: str, period: str, *, basis: str | None = None, setting
     else:
         info = CompanyInfo(query=company, name=company)
         resolved = estimated_period(request, None, [])
-        resolved.notes.append(f"'{company}' not found in SEC's ticker list; SEC levels are skipped")
+        if looks_like_ticker(company):
+            resolved.notes.append(
+                f"'{company}' is not a current SEC ticker (delisted, renamed, or not a US filer); SEC levels are "
+                "skipped. For a company that has left the exchange, pass its CIK; otherwise pass the full name")
+        else:
+            resolved.notes.append(f"'{company}' not found among SEC registrants; SEC levels are skipped")
 
     ctx = Context(company=info, cid=cid, period=resolved, filings=filings, book=book, sec=sec, agent=agent,
                   settings=settings, budget=Budget(settings.max_credits, settings.per_call_credits), sa=sa)
