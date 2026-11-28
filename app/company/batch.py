@@ -1,0 +1,249 @@
+"""Batch ratings for a pci-2026 round: draft rating CSVs in pci's format, for review.
+
+    python -m app.company.batch --pci-root ../pci-2026 --period 2026q3
+    python -m app.company.batch --pci-root ../pci-2026 --period 2026q3 --industries qsr,bank --max-credits-total 3000
+
+For each industry it reads the roster the way pci's `new_ratings_csv.py` does: the
+round's financials CSV when it exists (so the rosters cannot drift), otherwise
+`api_fetch/<industry>/sec_xbrl_config.json` minus companies marked `dropped` or
+listed in `data_<round>/dropped_<period>.csv`. Each company is pinned by its CIK
+(a delisted or re-tickered company still resolves); one with no CIK is looked up
+by name.
+
+Output, under `--out/<period>/`:
+  <industry>_<period>.csv           pci's ratings columns: agency labels, as_of (the pull
+                                    date), source. The three S&P/LSEG risk columns stay
+                                    blank; they come from Refinitiv.
+  <industry>_<period>_evidence.csv  one row per company and agency: rating date, class,
+                                    rated entity, URL, quote, evidence grade, short-term
+                                    rating, and why a cell is empty.
+  reports/<industry>/<ticker>.json  each company's full report; a rerun skips companies
+                                    already done (--refresh redoes them).
+
+These are drafts. In pci-2026 the ratings files belong to whoever keys ratings in;
+nothing here writes into the pci repository.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import re
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+from app.company.firecrawl_agent import FirecrawlAgent
+from app.company.ladder import Settings
+from app.company.report import build_report
+from app.company.sec import SecClient
+
+PCI_FIELDS = ["ticker", "company_name", "sp_rating", "moodys_rating", "fitch_rating",
+              "sp_combined_credit_risk", "sp_structural_credit_risk", "sp_smart_ratios_credit_risk",
+              "as_of", "source"]
+AGENCY_COLUMNS = {"S&P": "sp_rating", "Moody's": "moodys_rating", "Fitch": "fitch_rating"}
+EVIDENCE_FIELDS = ["ticker", "company_name", "agency", "rating", "rating_class", "rated_entity", "outlook",
+                   "rating_date", "tier", "url", "evidence", "short_term_rating", "status", "other_records"]
+
+
+# ---------------------------------------------------------------------- pci layout
+
+def pci_period(text: str) -> str:
+    token = text.strip().lower()
+    if not re.fullmatch(r"\d{4}q[1-4]|fy\d{4}", token):
+        raise SystemExit(f"--period must look like 2026q3 or fy2025, got {text!r}")
+    return token
+
+
+def report_period(token: str) -> str:
+    """pci's 2026q3 is the filing nearest the calendar quarter end; FY is the company's fiscal year."""
+    return f"CY{token[:4]}Q{token[-1]}" if "q" in token else token.upper()
+
+
+def round_dir(root: Path, token: str) -> Path:
+    if "q" in token:
+        return root / f"data_q{token[-1]}_{token[:4]}"
+    return root / f"data_{token}"
+
+
+def industries(root: Path) -> list[str]:
+    return sorted(p.stem for p in (root / "pipeline" / "industries_schema").glob("*.json"))
+
+
+def roster(root: Path, industry: str, token: str) -> tuple[list[dict], str]:
+    """[{ticker, company_name, cik}], and where the list came from."""
+    config = root / "api_fetch" / industry / "sec_xbrl_config.json"
+    companies = json.loads(config.read_text()).get("companies", []) if config.exists() else []
+    by_ticker = {c["ticker"].upper(): c for c in companies if c.get("ticker")}
+
+    financials = round_dir(root, token) / "financials" / f"{industry}_{token}.csv"
+    if financials.exists():
+        rows = list(csv.DictReader(financials.open()))
+        out = [{"ticker": r["ticker"].strip(), "company_name": r["company_name"].strip(),
+                "cik": (by_ticker.get(r["ticker"].strip().upper(), {}).get("cik") or "").strip()} for r in rows]
+        return out, f"financials ({financials.relative_to(root)})"
+
+    dropped = set()
+    drop_file = round_dir(root, token) / f"dropped_{token}.csv"
+    if drop_file.exists():
+        for r in csv.DictReader(drop_file.open()):
+            if r.get("industry", "").strip().lower() == industry.lower():
+                dropped.add(r["ticker"].strip().upper())
+    out = [{"ticker": c["ticker"].strip(), "company_name": c.get("company_name", "").strip(),
+            "cik": (c.get("cik") or "").strip()}
+           for c in companies if c.get("ticker") and not c.get("dropped") and c["ticker"].upper() not in dropped]
+    return out, f"config ({config.relative_to(root)}) minus {len(dropped)} dropped"
+
+
+# ---------------------------------------------------------------------- rows from a report
+
+def run_state(report: dict) -> str | None:
+    """Why a report has no ratings, when the reason is the run rather than the company."""
+    if report["ratings"]:
+        return None
+    messages = " ".join(a.get("message") or "" for a in report["ladder"])
+    if "credit budget exhausted" in messages or "agent disabled" in messages or "FIRECRAWL_API_KEY" in messages:
+        return "not run (no agent budget)"
+    if "credit_limit_reached" in messages:
+        return "inconclusive (agent hit its credit limit)"
+    if any(a["status"] == "failed" for a in report["ladder"]):
+        return "inconclusive (agent run failed)"
+    return None
+
+
+def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, list[dict]]:
+    pci = {f: "" for f in PCI_FIELDS}
+    pci.update(ticker=company["ticker"], company_name=company["company_name"])
+    evidence: list[dict] = []
+    if report is None:
+        for agency in AGENCY_COLUMNS:
+            evidence.append({"ticker": company["ticker"], "company_name": company["company_name"],
+                             "agency": agency, "status": "not run"})
+        return pci, evidence
+
+    summary = {s["agency"]: s for s in report["ratings_summary"]}
+    state = run_state(report)
+    sources = []
+    for agency, column in AGENCY_COLUMNS.items():
+        s = summary.get(agency) or {}
+        others = [f"{r['rating']} ({r['rating_class']}, {r['entity_role']}"
+                  f"{', weak: ' + '; '.join(r['weak_reasons']) if r['evidence_strength'] == 'weak' else ''})"
+                  for r in report["ratings"] if r["agency"] == agency and r.get("url") != s.get("url")]
+        if s.get("rating"):
+            pci[column] = s["rating"]
+            sources.append(f"{agency} {s['rating']} {s.get('date') or 'undated'} {s.get('url') or ''}".strip())
+            status = "found"
+        else:
+            status = state or "not found"
+        quote = next((r.get("evidence") for r in report["ratings"]
+                      if r["agency"] == agency and r.get("url") == s.get("url") and r["rating"] == s.get("rating")), "")
+        evidence.append({
+            "ticker": company["ticker"], "company_name": company["company_name"], "agency": agency,
+            "rating": s.get("rating") or "", "rating_class": s.get("rating_class") or "",
+            "rated_entity": s.get("rated_entity") or "", "outlook": s.get("outlook") or "",
+            "rating_date": s.get("date") or "", "tier": s.get("tier") or "", "url": s.get("url") or "",
+            "evidence": quote or "", "short_term_rating": s.get("short_term_rating") or "",
+            "status": status, "other_records": "; ".join(others)})
+    if sources:
+        pci["as_of"] = pulled
+        pci["source"] = ("Scrape_agent draft, pulled " + pulled + " from agency releases / SEC filings; "
+                         "for review before keying in. " + " | ".join(sources))
+    elif state is None:
+        # Searched and found nothing: still a dated pull, so the empty cells are a result, not a gap.
+        pci["as_of"] = pulled
+        pci["source"] = (f"Scrape_agent draft, pulled {pulled}: no rating of the parent found from "
+                         f"{', '.join(AGENCY_COLUMNS)} in SEC filings or on the agencies' sites; for review")
+    return pci, evidence
+
+
+# ---------------------------------------------------------------------- main
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m app.company.batch", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--pci-root", required=True, help="path to the pci-2026 checkout")
+    ap.add_argument("--period", required=True, help="pci period: 2026q3, fy2025")
+    ap.add_argument("--industries", help="comma list of industry slugs (default: every schema)")
+    ap.add_argument("--tickers", help="comma list to restrict the run")
+    ap.add_argument("--out", default="output/pci_ratings_draft")
+    ap.add_argument("--max-tier", type=int, default=4, choices=[2, 3, 4])
+    ap.add_argument("--per-call-credits", type=int, default=250)
+    ap.add_argument("--per-company-credits", type=int, default=400)
+    ap.add_argument("--max-credits-total", type=int, default=1000,
+                    help="stop starting new companies once the account balance has dropped this much")
+    ap.add_argument("--refresh", action="store_true", help="redo companies that already have a report")
+    args = ap.parse_args(argv)
+
+    root = Path(args.pci_root).expanduser().resolve()
+    token = pci_period(args.period)
+    wanted = [s.strip() for s in args.industries.split(",")] if args.industries else industries(root)
+    only = {t.strip().upper() for t in args.tickers.split(",")} if args.tickers else None
+    out = Path(args.out) / token
+    pulled = date.today().isoformat()
+    sec, agent = SecClient(), FirecrawlAgent()
+    start = agent.remaining_credits()
+    stopped = False
+    print(f"period {token} -> {report_period(token)}; balance {start if start is not None else 'unknown'}; "
+          f"cap {args.max_credits_total}", flush=True)
+
+    for industry in wanted:
+        companies, origin = roster(root, industry, token)
+        if only:
+            companies = [c for c in companies if c["ticker"].upper() in only]
+        if not companies:
+            continue
+        print(f"\n== {industry}: {len(companies)} companies from {origin}", flush=True)
+        report_dir = out / "reports" / industry
+        report_dir.mkdir(parents=True, exist_ok=True)
+        pci_rows, evidence_rows = [], []
+        for company in companies:
+            path = report_dir / f"{company['ticker']}.json"
+            report = json.loads(path.read_text()) if path.exists() and not args.refresh else None
+            if report is None and not stopped:
+                now = agent.remaining_credits()
+                spent = (start - now) if start is not None and now is not None else 0
+                if spent >= args.max_credits_total:
+                    stopped = True
+                    print(f"   cap reached ({spent:.0f} spent): remaining companies are left for a rerun", flush=True)
+                else:
+                    query = str(int(company["cik"])) if company["cik"] else company["company_name"]
+                    settings = Settings(indicators=["revenue"], sections=("ratings",), max_tier=args.max_tier,
+                                        per_call_credits=args.per_call_credits,
+                                        max_credits=int(min(args.per_company_credits, args.max_credits_total - spent)),
+                                        use_seeking_alpha=False)
+                    t0 = time.time()
+                    try:
+                        report = build_report(query, report_period(token), settings=settings, sec=sec,
+                                              agent=agent).model_dump()
+                        path.write_text(json.dumps(report, indent=1, ensure_ascii=False))
+                    except Exception as exc:  # one company's failure must not stop the batch
+                        print(f"   {company['ticker']:6s} ERROR {exc}", flush=True)
+                    if report is not None:
+                        got = {s["agency"]: s["rating"] for s in report["ratings_summary"] if s.get("rating")}
+                        print(f"   {company['ticker']:6s} {got or run_state(report) or 'nothing found'} "
+                              f"({time.time() - t0:.0f}s)", flush=True)
+            pci, ev = rows_for(company, report, pulled)
+            pci_rows.append(pci)
+            evidence_rows.extend(ev)
+
+        with (out / f"{industry}_{token}.csv").open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=PCI_FIELDS, lineterminator="\n")
+            w.writeheader()
+            w.writerows(pci_rows)
+        with (out / f"{industry}_{token}_evidence.csv").open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=EVIDENCE_FIELDS, lineterminator="\n")
+            w.writeheader()
+            w.writerows(evidence_rows)
+        filled = sum(1 for r in pci_rows for c in AGENCY_COLUMNS.values() if r[c])
+        print(f"   wrote {industry}_{token}.csv: {filled} of {3 * len(pci_rows)} agency cells filled", flush=True)
+
+    end = agent.remaining_credits()
+    if start is not None and end is not None:
+        print(f"\nbalance {start:.0f} -> {end:.0f} ({start - end:.0f} spent)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

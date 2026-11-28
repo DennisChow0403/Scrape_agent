@@ -191,6 +191,40 @@ what each level found, skipped or rejected and how many credits it used.
   ignores the cache. SEC responses are cached for 12 hours.
 - `--max-tier 1` or `--no-agent` never calls Firecrawl.
 
+### Batch ratings for a pci-2026 round
+
+`app/company/batch.py` runs the ratings section for every company in a pci-2026
+round and writes draft rating CSVs in pci's format, for whoever keys ratings in
+to review. It never writes into the pci repository.
+
+```bash
+.venv/bin/python -m app.company.batch --pci-root ../pci-2026 --period 2026q3
+.venv/bin/python -m app.company.batch --pci-root ../pci-2026 --period 2026q3 --industries qsr,bank --max-credits-total 3000
+```
+
+- **Roster.** The round's financials CSV when it exists, as pci's
+  `new_ratings_csv.py` does; otherwise `api_fetch/<industry>/sec_xbrl_config.json`
+  minus companies marked `dropped` or listed in `dropped_<period>.csv`. Each
+  company is pinned by CIK, so a delisted or re-tickered one still resolves.
+  Point `--pci-root` at an up-to-date checkout.
+- **Output** goes under `output/pci_ratings_draft/<period>/`:
+  - `<industry>_<period>.csv` has pci's columns: agency labels, `as_of` (the
+    pull date, also set when a search found nothing), and `source` with each
+    rating's date and URL. The three S&P/LSEG risk columns stay blank; they come
+    from Refinitiv.
+  - `<industry>_<period>_evidence.csv` has one row per company and agency: rating
+    date, class, rated entity, URL, quote, short-term rating, other records, and
+    a status (`found`, `not found`, `not run (no agent budget)`,
+    `inconclusive (...)`).
+- **Resumable.** Each company's report is saved under `reports/<industry>/`. A
+  rerun skips companies already done (`--refresh` redoes them), and a company
+  that sits in two industries hits the agent cache the second time.
+  `--max-credits-total` stops starting new companies once the account balance
+  has dropped that much.
+- **Checked against pci's own validator.** The QSR 2026Q2 draft passes it with no
+  label, scale or roster problems. A dry run on 2026q3 builds a 285-company
+  roster with the five companies dropped for 2026Q3 left out.
+
 ### Seeking Alpha (unofficial API)
 
 `app/company/seeking_alpha.py` reads Seeking Alpha through RapidAPI
