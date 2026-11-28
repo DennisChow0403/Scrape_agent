@@ -74,6 +74,47 @@ and current debt). Any XBRL concept can be added by name. Ratios such as EBITDA,
 free cash flow, net debt, margins, current ratio, debt to equity and interest
 coverage are computed from whatever was found; debt to EBITDA only for full years.
 
+**Credit ratings.** `ratings` lists every record found; `ratings_summary` keeps
+one line per agency for the period. A record looks like this (Wells Fargo,
+from its own 10-Q):
+
+```json
+{
+  "agency": "Moody's", "rating": "A1", "score": 82.0,
+  "rating_class": "senior_unsecured", "rating_type": "Senior debt",
+  "rated_entity": "Wells Fargo & Company", "entity_role": "parent", "is_parent": true,
+  "outlook": null, "action": "stated", "date": "2025-09-30",
+  "url": "https://www.sec.gov/Archives/edgar/data/72971/000007297125000253/wfc-20250930.htm",
+  "evidence": "| Moody's | A1 | | P-1 | | Aa2 | | P-1 |",
+  "evidence_strength": "strong", "weak_reasons": []
+}
+```
+
+- `rating_class` is one of `issuer_long_term`, `senior_unsecured`,
+  `senior_secured`, `subordinated`, `short_term`, `other`. When the agent leaves
+  a row as `other`, code reclassifies it from `rating_type` ("Senior debt" becomes
+  `senior_unsecured`).
+- `rated_entity` and `entity_role` (`parent`, `subsidiary`, `debt_issue`,
+  `unknown`) separate the listed company from, say, its bank subsidiary or one
+  bond issue. `is_parent` is true for role `parent`, or for `unknown` when the
+  name matches the company's SEC name.
+- `score` uses the PCI scale (AAA = 100, AA+ = 95.5, AA = 91, ...), copied
+  from pci-2026 `pipeline/common/ratings.py` into `app/company/rating_scale.py`.
+  Only long-term S&P, Fitch and Moody's ratings get a score; Moody's maps to the
+  S&P equivalent. If the pci-2026 scale changes, change the copy.
+- `evidence_strength` is graded by code. A record is `weak` when the URL is a
+  site homepage, the quote does not contain the rating symbol, a level-2 record
+  is not from sec.gov, or an agency's rating comes from another agency's site.
+  A record whose only flaw is the missing symbol may borrow the quote of a
+  sibling record from the same agency, if that sibling rates the parent and its
+  quote names the rating kind (S&P's "Issuer Credit Rating AA+/Stable/A-1+" is
+  often attached to the short-term row only). `provenance.detail` says so.
+- An agency counts as covered, and stops the ladder, only with a strong
+  long-term (issuer or senior unsecured) rating of the parent. Weak records,
+  subsidiaries and short-term ratings stay in `ratings` but do not count.
+- `ratings_summary` takes, per agency, the latest covering record; an issuer
+  rating wins a tie with senior unsecured.
+
 **Provenance.** Every value, news item and rating carries `provenance.tier`,
 `tier_name`, `method` and `source_url`. The `ladder` list in the report shows
 what each level found, skipped or rejected and how many credits it used.
@@ -133,3 +174,6 @@ what each level found, skipped or rejected and how many credits it used.
   report it (banks, utilities, Walmart), and Q4 per-share figures are not derived.
 - Rating agency sites are partly paywalled, so level 3 may find only some
   agencies. A missing agency is not evidence that the company is unrated.
+- An agency's issuer page shows today's rating and the date of the last action
+  (Apple's Moody's Aaa: 2021-12-21). For an older period, a rating changed since
+  then would be reported as current; check `date` against the period.

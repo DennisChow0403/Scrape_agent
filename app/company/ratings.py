@@ -10,24 +10,46 @@ is what the company says about its own ratings:
                     KBRA, AM Best) and the company's own IR credit-ratings page.
   4 open_web        news coverage of rating actions.
 
-A rating counts for the period if it was in effect at period end or the action
-happened inside the window; anything dated after the window is dropped by code.
+Each record says who is rated (`rated_entity`, `entity_role`) and what is rated
+(`rating_class`). Code then grades the evidence: a record is weak when its URL is a
+site homepage, when the quote does not contain the rating symbol, when a level-2
+record does not come from sec.gov, or when an agency's rating is sourced from a
+different agency's site. An agency counts as covered only by a strong, long-term
+(issuer or senior unsecured) rating of the parent company; weak records are kept in
+the output but never stop the ladder. Anything dated after the window is dropped.
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+import re
+from datetime import date, timedelta
+from urllib.parse import urlparse
 
+from app.company import rating_scale
 from app.company.ladder import Context, parse_date
-from app.company.models import RatingItem
+from app.company.models import RatingItem, RatingSummary
+from app.company.sec import norm_name
 
 SECTION = "ratings"
 AGENCIES = ["S&P", "Moody's", "Fitch", "DBRS Morningstar", "KBRA", "AM Best", "Other"]
+RATING_CLASSES = ["issuer_long_term", "senior_unsecured", "senior_secured", "subordinated", "short_term", "other"]
+COVERING_CLASSES = ("issuer_long_term", "senior_unsecured")
+ENTITY_ROLES = ["parent", "subsidiary", "debt_issue", "unknown"]
+ACTIONS = ["affirmed", "upgraded", "downgraded", "assigned", "outlook_changed", "placed_on_watch", "withdrawn", "stated"]
+AGENCY_DOMAINS = {
+    "S&P": ("spglobal.com", "standardandpoors.com"),
+    "Moody's": ("moodys.com",),
+    "Fitch": ("fitchratings.com",),
+    "DBRS Morningstar": ("dbrs.morningstar.com", "dbrsmorningstar.com"),
+    "KBRA": ("kbra.com",),
+    "AM Best": ("ambest.com",),
+}
 FTS_QUERY = '"Moody\'s" OR "Fitch Ratings" OR "S&P Global Ratings" OR "Standard & Poor\'s"'
 FTS_FORMS = ["10-K", "10-Q", "8-K", "20-F", "40-F", "6-K"]
+_STATE_SUFFIX = re.compile(r"\s*/[A-Z]{2}/?\s*$")  # SEC names carry "/MN", "/DE/"
 
 
-def collect(ctx: Context) -> list[RatingItem]:
+def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
     p = ctx.period
     # A 10-Q filed ~40 days after the quarter states the ratings as of then; allow for it.
     window_end = max(p.end + timedelta(days=75), p.filing.filing_date if p.filing is not None else p.end)
@@ -36,7 +58,7 @@ def collect(ctx: Context) -> list[RatingItem]:
     seen: set[tuple] = set()
 
     def covered() -> set[str]:
-        return {r.agency for r in items}
+        return {r.agency for r in items if counts(r)}
 
     ctx.record(SECTION, 1, "skipped", message="SEC publishes no ratings data; starting at level 2")
 
@@ -56,31 +78,162 @@ def collect(ctx: Context) -> list[RatingItem]:
             result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, missing, window_end, None), SCHEMA)
         if result is None:
             continue
-        added, dropped = [], 0
+        before = covered()
+        dropped = 0
+        batch: list[RatingItem] = []
         for row in (result.data or {}).get("ratings", []) if isinstance(result.data, dict) else []:
-            agency, rating = row.get("agency"), (row.get("rating") or "").strip()
-            if agency not in AGENCIES or not rating or rating.lower() in ("n/a", "none", "not rated"):
-                continue
-            when = parse_date(row.get("date"))
-            if when is not None and when > window_end:
+            item = to_item(ctx, tier, row, window_end)
+            if item is None:
                 dropped += 1
                 continue
-            key = (agency, (row.get("rating_type") or "").lower(), rating, row.get("date"))
+            key = (item.agency, item.rating_class, (item.rated_entity or "").lower(), item.rating, item.date)
             if key in seen:
                 continue
             seen.add(key)
-            added.append(agency)
-            items.append(RatingItem(
-                agency=agency, rating=rating, rating_type=row.get("rating_type"), outlook=row.get("outlook") or None,
-                action=row.get("action"), date=when.isoformat() if when else None, url=row.get("source_url"),
-                evidence=row.get("evidence"), provenance=ctx.provenance(tier, "agent", row.get("source_url"))))
-        status = "failed" if not result.ok else ("ok" if targets <= covered() else ("partial" if added else "empty"))
-        msg = "; ".join(filter(None, [result.error, f"dropped {dropped} dated after {window_end}" if dropped else None]))
-        ctx.record(SECTION, tier, status, found=sorted(set(added)), message=msg or None, result=result)
+            batch.append(item)
+        borrow_evidence(batch)
+        weak = sum(i.evidence_strength == "weak" for i in batch)
+        items.extend(batch)
+        newly = sorted(covered() - before)
+        status = "failed" if not result.ok else ("ok" if targets <= covered() else ("partial" if newly else "empty"))
+        msg = "; ".join(filter(None, [
+            result.error,
+            f"{weak} weak record(s) kept but not counted" if weak else None,
+            f"dropped {dropped} (unknown agency, no rating, or dated after {window_end})" if dropped else None]))
+        ctx.record(SECTION, tier, status, found=newly, message=msg or None, result=result)
 
-    items.sort(key=lambda r: (r.agency, r.date or "", r.provenance.tier))
-    return items
+    items.sort(key=lambda r: (AGENCIES.index(r.agency), not r.is_parent, r.rating_class, r.date or "", r.provenance.tier))
+    return items, summarize(items)
 
+
+# ---------------------------------------------------------------------- checking one record
+
+def to_item(ctx: Context, tier: int, row: dict, window_end: date) -> RatingItem | None:
+    """Turn one agent row into a graded record, or None if it must be dropped outright."""
+    agency, rating = row.get("agency"), (row.get("rating") or "").strip()
+    if agency not in AGENCIES or not rating or rating.lower() in ("n/a", "none", "not rated", "nr"):
+        return None
+    when = parse_date(row.get("date"))
+    if when is not None and when > window_end:
+        return None
+    rating_class = row.get("rating_class") if row.get("rating_class") in RATING_CLASSES else "other"
+    if rating_class == "other":
+        rating_class = classify(row.get("rating_type") or "")
+    role = row.get("entity_role") if row.get("entity_role") in ENTITY_ROLES else "unknown"
+    entity = (row.get("rated_entity") or "").strip() or None
+    url = (row.get("source_url") or "").strip() or None
+    evidence = (row.get("evidence") or "").strip() or None
+    reasons = weak_reasons(tier, agency, rating, url, evidence)
+    return RatingItem(
+        agency=agency, rating=rating, rating_class=rating_class, rating_type=row.get("rating_type"),
+        rated_entity=entity, entity_role=role, is_parent=_is_parent(role, entity, ctx.company.name),
+        outlook=row.get("outlook") or None, action=row.get("action") if row.get("action") in ACTIONS else None,
+        date=when.isoformat() if when else None,
+        score=rating_scale.score(agency, rating) if rating_class != "short_term" else None,
+        url=url, evidence=evidence, evidence_strength="weak" if reasons else "strong", weak_reasons=reasons,
+        provenance=ctx.provenance(tier, "agent", url))
+
+
+def classify(rating_type: str) -> str:
+    """Class from the source's own wording, for rows the agent left as 'other'.
+
+    The agent tends to keep a plain "Senior debt" row (bank 10-Q rating tables) as
+    'other'; in rating tables that line means senior unsecured debt.
+    """
+    t = rating_type.lower()
+    if re.search(r"short[- ]term|commercial paper", t):
+        return "short_term"
+    if "subordinat" in t:
+        return "subordinated"
+    if re.search(r"\bsenior\b", t):
+        return "senior_secured" if re.search(r"\bsecured\b", t) and "unsecured" not in t else "senior_unsecured"
+    if re.search(r"\bissuer\b|corporate credit|issuer default|long[- ]term rating", t):
+        return "issuer_long_term"
+    return "other"
+
+
+def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence: str | None) -> list[str]:
+    reasons = []
+    parsed = urlparse(url or "")
+    host = parsed.netloc.lower().removeprefix("www.")
+    if not host:
+        reasons.append("no source URL")
+    elif not parsed.path.strip("/") and not parsed.query:
+        reasons.append("URL is a site homepage, not the page with the rating")
+    if tier == 2 and host and not (host == "sec.gov" or host.endswith(".sec.gov")):
+        reasons.append("level-2 record not from an SEC document")
+    for other, domains in AGENCY_DOMAINS.items():
+        if other != agency and any(host == d or host.endswith("." + d) for d in domains):
+            reasons.append(f"{agency} rating sourced from a {other} site")
+    # Case-sensitive on purpose: symbols are (Aaa vs AAA), and "A" must not match the word "a".
+    symbol = re.escape(rating)
+    if not evidence or not re.search(rf"(?<![A-Za-z0-9+\-]){symbol}(?![A-Za-z0-9+\-])", evidence):
+        reasons.append(NO_SYMBOL)
+    return reasons
+
+
+NO_SYMBOL = "evidence does not quote the rating symbol"
+# A borrowed quote must name the kind of rating it is used for, so an issue-level
+# "AA+ on the new notes" never stands in for an issuer rating.
+CLASS_WORDS = {
+    "issuer_long_term": re.compile(r"issuer|corporate credit", re.I),
+    "senior_unsecured": re.compile(r"senior|unsecured", re.I),
+}
+
+
+def borrow_evidence(batch: list[RatingItem]) -> None:
+    """Rescue a record whose only flaw is a quote without the symbol, using a sibling's quote.
+
+    S&P writes an issuer rating as "Issuer Credit Rating AA+/Stable/A-1+", and the agent
+    often attaches that one quote to the short-term row only, leaving the long-term row
+    with prose that does not name the symbol. A sibling's quote is borrowed only if the
+    sibling is the same agency, rates the parent, has no URL problem of its own, quotes
+    the symbol, and names the kind of rating (issuer / senior) the record claims.
+    """
+    for item in batch:
+        if item.weak_reasons != [NO_SYMBOL]:
+            continue
+        words = CLASS_WORDS.get(item.rating_class)
+        for other in batch:
+            if other is item or other.agency != item.agency or not other.evidence or not other.is_parent:
+                continue
+            if any(r != NO_SYMBOL for r in other.weak_reasons):
+                continue
+            if words is not None and not words.search(other.evidence):
+                continue
+            if re.search(rf"(?<![A-Za-z0-9+\-]){re.escape(item.rating)}(?![A-Za-z0-9+\-])", other.evidence):
+                item.evidence, item.url = other.evidence, other.url
+                item.weak_reasons, item.evidence_strength = [], "strong"
+                item.provenance.source_url = other.url
+                item.provenance.detail = f"evidence taken from the {other.agency} {other.rating} record at {other.url}"
+                break
+
+
+def _is_parent(role: str, entity: str | None, company_name: str) -> bool:
+    if role == "parent":
+        return True
+    if role != "unknown" or not entity:
+        return False
+    return norm_name(_STATE_SUFFIX.sub("", entity)) == norm_name(_STATE_SUFFIX.sub("", company_name))
+
+
+def counts(r: RatingItem) -> bool:
+    return r.evidence_strength == "strong" and r.is_parent and r.rating_class in COVERING_CLASSES
+
+
+def summarize(items: list[RatingItem]) -> list[RatingSummary]:
+    """Per agency, the latest strong long-term parent rating; issuer rating wins a tie with senior unsecured."""
+    best: dict[str, RatingItem] = {}
+    for r in sorted((r for r in items if counts(r)),
+                    key=lambda r: (r.date or "", -COVERING_CLASSES.index(r.rating_class), -r.provenance.tier),
+                    reverse=True):
+        best.setdefault(r.agency, r)
+    return [RatingSummary(agency=a, rating=r.rating, rating_class=r.rating_class, rated_entity=r.rated_entity,
+                          outlook=r.outlook, date=r.date, score=r.score, url=r.url, tier=r.provenance.tier)
+            for a, r in sorted(best.items(), key=lambda kv: AGENCIES.index(kv[0]))]
+
+
+# ---------------------------------------------------------------------- documents and prompt
 
 def _fts_documents(ctx: Context, window_end) -> list[str]:
     if ctx.cid is None:
@@ -107,15 +260,25 @@ SCHEMA = {
                 "type": "object",
                 "properties": {
                     "agency": {"type": "string", "enum": AGENCIES},
-                    "rating": {"type": "string", "description": "rating symbol, e.g. AA+, Aa1, BBB-, A-1+, P-1"},
-                    "rating_type": {"type": "string", "description": "what is rated: long-term issuer/corporate credit, senior unsecured debt, short-term/commercial paper, ..."},
+                    "rating": {"type": "string", "description": "rating symbol only, e.g. AA+, Aa1, BBB-, A-1+, P-1"},
+                    "rating_class": {"type": "string", "enum": RATING_CLASSES,
+                                     "description": "issuer_long_term = long-term issuer / corporate credit / issuer "
+                                                    "default rating; senior_unsecured = senior unsecured debt; "
+                                                    "short_term = commercial paper / short-term issuer rating"},
+                    "rating_type": {"type": "string", "description": "what is rated, in the source's own words"},
+                    "rated_entity": {"type": "string", "description": "legal name of the rated entity as the source "
+                                                                      "states it, e.g. 'Wells Fargo & Company' or "
+                                                                      "'Wells Fargo Bank, N.A.'"},
+                    "entity_role": {"type": "string", "enum": ENTITY_ROLES,
+                                    "description": "parent = the listed company itself; subsidiary = an operating "
+                                                   "or finance subsidiary; debt_issue = one specific bond or note"},
                     "outlook": {"type": "string", "description": "stable / positive / negative / developing / on watch; empty if not stated"},
-                    "action": {"type": "string", "enum": ["affirmed", "upgraded", "downgraded", "assigned", "outlook_changed", "placed_on_watch", "withdrawn", "stated"]},
+                    "action": {"type": "string", "enum": ACTIONS},
                     "date": {"type": "string", "description": "YYYY-MM-DD of the rating action, or of the document stating the rating"},
-                    "source_url": {"type": "string"},
-                    "evidence": {"type": "string", "description": "one short sentence quoted from the source"},
+                    "source_url": {"type": "string", "description": "the specific page that shows the rating, not a site homepage"},
+                    "evidence": {"type": "string", "description": "one sentence or table row copied verbatim from that page, containing the rating symbol"},
                 },
-                "required": ["agency", "rating", "source_url"],
+                "required": ["agency", "rating", "rating_class", "rated_entity", "entity_role", "source_url", "evidence"],
             },
         }
     },
@@ -126,7 +289,7 @@ SCHEMA = {
 def _prompt(ctx: Context, tier: int, agencies: list[str], window_end, urls: list[str] | None) -> str:
     scope = {
         2: "Use ONLY the SEC filing documents given in the URLs. Report ratings the company itself states there.",
-        3: ("Use official sources only: press releases and rating pages of the rating agencies themselves "
+        3: ("Use official sources only: press releases and issuer pages of the rating agencies themselves "
             "(fitchratings.com, moodys.com, spglobal.com/ratings, dbrs.morningstar.com, kbra.com, ambest.com) and "
             "the company's own investor-relations credit ratings or fixed-income page."),
         4: ("Use reputable news coverage of rating actions (e.g. Reuters, Bloomberg, Wall Street Journal, "
@@ -138,9 +301,11 @@ def _prompt(ctx: Context, tier: int, agencies: list[str], window_end, urls: list
         f"Report (a) the ratings in effect at {ctx.period.end.isoformat()}, and (b) every rating action "
         f"(upgrade, downgrade, affirmation, outlook change, new rating, withdrawal) dated between "
         f"{ctx.period.start.isoformat()} and {window_end.isoformat()}.",
-        "Prefer the long-term issuer / corporate credit rating; include senior unsecured and short-term ratings "
-        "if stated. Ratings of the parent company only, not of subsidiaries or individual bond issues, unless "
-        "that is all there is (then say so in rating_type).",
+        "The long-term issuer (or senior unsecured) rating of the listed parent company matters most. Also report "
+        "short-term ratings and ratings of major subsidiaries if the source states them, with rated_entity and "
+        "entity_role filled in so they can be told apart.",
+        "For every rating give the URL of the specific page that shows it (not a homepage) and copy one sentence "
+        "or table row from that page verbatim as evidence; the evidence must contain the rating symbol.",
         scope,
         "Do not report a rating dated after the window. If an agency does not rate the company, leave it out.",
     ]

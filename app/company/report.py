@@ -59,10 +59,11 @@ def build_report(company: str, period: str, *, basis: str | None = None, setting
     balance_after = agent.remaining_credits() if may_spend and live_runs else balance_before
 
     fin, derived = results.get("financials", ([], []))
+    rating_items, rating_summary = results.get("ratings", ([], []))
     ctx.log.sort(key=lambda a: (["financials", "news", "ratings"].index(a.section), a.tier))
     return CompanyReport(
         company=info, period=resolved.to_dict(), financials=fin, derived=derived,
-        news=results.get("news", []), ratings=results.get("ratings", []), ladder=ctx.log,
+        news=results.get("news", []), ratings=rating_items, ratings_summary=rating_summary, ladder=ctx.log,
         credits_used=ctx.budget.reported, credits_upper_bound=ctx.budget.used,
         credits_balance_before=balance_before, credits_balance_after=balance_after,
         settings=settings.to_dict(), generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
