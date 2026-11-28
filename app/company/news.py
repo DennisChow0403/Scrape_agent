@@ -1,9 +1,14 @@
-"""News for the period down the ladder, until `news_target` dated items are collected.
+"""News for the period down the ladder.
 
   1 sec_structured  8-K / 6-K current reports filed in the window, titled from their
                     item codes (Item 2.02 = results, 5.02 = officer change, ...). Free.
   3 official_web    the agent lists the company's own press releases in the window.
   4 open_web        the agent lists coverage by established news outlets in the window.
+
+The SEC filings are always listed but do not count toward `news_target`: a full
+year has a dozen or more 8-Ks (Tesla FY2025: 14), which would otherwise fill the
+quota and stop the ladder before any actual news is fetched. The target counts
+press releases and media items only.
 
 Level 2 is not used here: an 8-K's own text adds little over its item codes.
 Items dated outside the window are dropped by code, whatever the agent returns.
@@ -21,6 +26,7 @@ ITEMS_8K = {
     "1.01": ("Entry into a material definitive agreement", "agreement"),
     "1.02": ("Termination of a material definitive agreement", "agreement"),
     "1.03": ("Bankruptcy or receivership", "legal"),
+    "1.04": ("Mine safety: shutdown or pattern of violations", "operations"),
     "1.05": ("Material cybersecurity incident", "operations"),
     "2.01": ("Completion of acquisition or disposition of assets", "m&a"),
     "2.02": ("Results of operations and financial condition", "earnings"),
@@ -36,7 +42,11 @@ ITEMS_8K = {
     "5.01": ("Change in control", "m&a"),
     "5.02": ("Departure or appointment of directors or officers", "management"),
     "5.03": ("Amendment to articles or bylaws; change in fiscal year", "governance"),
+    "5.04": ("Temporary suspension of trading under employee benefit plans", "governance"),
+    "5.05": ("Amendment to or waiver of the code of ethics", "governance"),
+    "5.06": ("Change in shell company status", "governance"),
     "5.07": ("Shareholder vote results", "governance"),
+    "5.08": ("Shareholder director nominations", "governance"),
     "7.01": ("Regulation FD disclosure", "other"),
     "8.01": ("Other events", "other"),
     "9.01": ("Financial statements and exhibits", "other"),
@@ -68,11 +78,12 @@ def collect(ctx: Context) -> list[NewsItem]:
             seen.add(f.url)
         ctx.record(SECTION, 1, "ok" if items else "empty", found=[f"{len(items)} filings"])
 
-    # ---- 3, 4: agent
+    # ---- 3, 4: agent. Only these count toward the target.
+    fetched = 0
     for tier in (3, 4):
-        if len(items) >= target or not ctx.allows(tier):
+        if fetched >= target or not ctx.allows(tier):
             break
-        want = target - len(items)
+        want = target - fetched
         result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, start, end, want), SCHEMA)
         if result is None:
             continue
@@ -87,6 +98,7 @@ def collect(ctx: Context) -> list[NewsItem]:
                 continue
             seen.add(url)
             added += 1
+            fetched += 1
             category = row.get("category") if row.get("category") in CATEGORIES else "other"
             items.append(NewsItem(
                 title=row["title"].strip(), date=when.isoformat(), url=url, source=row.get("source_name"),

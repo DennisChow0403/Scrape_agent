@@ -22,6 +22,8 @@ class Indicator(BaseModel):
     period_end: str | None = None
     provenance: Provenance | None = None
     note: str | None = None
+    warnings: list[str] = Field(default_factory=list, description="the value may not mean exactly what the "
+                                                                 "indicator says (e.g. D&A including impairment)")
 
 
 class NewsItem(BaseModel):
@@ -55,16 +57,20 @@ class RatingItem(BaseModel):
 
 
 class RatingSummary(BaseModel):
-    """One line per agency: the parent's long-term rating that best describes the period."""
+    """One line per agency: the parent's latest strong long-term and short-term ratings for the period."""
     agency: str
-    rating: str
-    rating_class: str
+    rating: str | None = Field(None, description="long-term rating (issuer, else senior unsecured)")
+    rating_class: str | None = None
     rated_entity: str | None = None
     outlook: str | None = None
     date: str | None = None
     score: float | None = None
     url: str | None = None
-    tier: int
+    tier: int | None = None
+    short_term_rating: str | None = None
+    short_term_date: str | None = None
+    short_term_url: str | None = None
+    short_term_tier: int | None = None
 
 
 class TierAttempt(BaseModel):

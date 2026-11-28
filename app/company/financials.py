@@ -13,6 +13,7 @@ are rescaled from the "in millions" heading the agent copies.
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 from app.company.indicators import DERIVED, INCLUDES_CURRENT, IndicatorSpec, resolve_indicator
@@ -42,7 +43,8 @@ def collect(ctx: Context) -> tuple[list[Indicator], list[Indicator]]:
             found[spec.key] = Indicator(
                 key=spec.key, label=spec.label, value=hit.value, unit=hit.unit,
                 period_start=hit.start.isoformat() if hit.start else None, period_end=hit.end.isoformat(),
-                provenance=ctx.provenance(1, hit.method, url, f"{hit.concept}; {hit.detail}".rstrip("; ")))
+                provenance=ctx.provenance(1, hit.method, url, f"{hit.concept}; {hit.detail}".rstrip("; ")),
+                warnings=[hit.caveat] if hit.caveat else [])
         missing = [s.key for s in specs if s.key not in found]
         ctx.record(SECTION, 1, "ok" if not missing else ("partial" if found else "empty"),
                    found=[k for k in found], message=f"missing: {', '.join(missing)}" if missing else None)
@@ -217,11 +219,13 @@ def _accept(ctx: Context, tier: int, specs: list[IndicatorSpec], data) -> tuple[
         unit = f"{currency}/shares" if spec.unit == "per_share" and currency else currency
         detail = " | ".join(filter(None, [row.get("line_item"), row.get("column_header"),
                                           f"{row.get('value_as_shown')} {row.get('scale')}"]))
+        label = row.get("line_item") or ""
+        warnings = [f"row '{label}' {msg}" for pattern, msg in spec.label_warnings if re.search(pattern, label, re.I)]
         accepted[spec.key] = Indicator(
             key=spec.key, label=spec.label, value=float(row["value_as_shown"]) * scale, unit=unit,
             period_start=start.isoformat() if start else None, period_end=end.isoformat(),
             provenance=ctx.provenance(tier, "agent", row.get("source_url"), detail),
-            note="read by the Firecrawl agent; check against the source")
+            note="read by the Firecrawl agent; check against the source", warnings=warnings)
     return accepted, rejected
 
 
@@ -239,8 +243,11 @@ def _derive(ctx: Context, found: dict[str, Indicator]) -> list[Indicator]:
             IndicatorSpec(c, c, "instant", "currency", (c,)), ctx.period))]
         if extra:
             values["current_debt"] = sum(h.value for h in extra)
-        debt_note = ("long_term_debt includes current maturities, so only "
-                     + (" + ".join(h.concept for h in extra) if extra else "nothing") + " was added for current debt")
+            debt_note = ("long_term_debt already includes current maturities, so only short-term borrowings ("
+                         + " + ".join(h.concept for h in extra) + ") were added to it")
+        else:
+            debt_note = ("long_term_debt already includes current maturities and no separate short-term "
+                         "borrowings are reported, so total debt equals long_term_debt")
     units = {v.unit for v in found.values() if v.value is not None and v.unit and "/" not in v.unit}
     currency = units.pop() if len(units) == 1 else None
     out = []
@@ -257,9 +264,10 @@ def _derive(ctx: Context, found: dict[str, Indicator]) -> list[Indicator]:
             continue
         tiers = sorted({found[k].provenance.tier for k in d.inputs if found[k].provenance})
         uses_debt = "long_term_debt" in d.inputs
+        inherited = [f"{k}: {w}" for k in d.inputs for w in found[k].warnings]
         out.append(Indicator(
             key=d.key, label=d.label, value=value, unit=currency if d.unit == "currency" else "ratio",
             period_start=ctx.period.start.isoformat(), period_end=ctx.period.end.isoformat(),
             provenance=ctx.provenance(max(tiers) if tiers else 1, "derived", None, d.formula),
-            note=debt_note if uses_debt else None))
+            note=debt_note if uses_debt else None, warnings=inherited))
     return out

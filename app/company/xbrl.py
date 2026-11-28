@@ -36,6 +36,7 @@ class ValueHit:
     accession: str | None
     method: str          # "xbrl" | "xbrl_derived" | "xbrl_sum"
     detail: str = ""
+    caveat: str = ""     # the concept is a fallback that does not mean exactly what the indicator says
 
 
 def _d(s: str | None) -> date | None:
@@ -106,7 +107,8 @@ class FactBook:
             if hit:
                 if concept in spec.negate:
                     hit.value = -hit.value
-                hit.detail = "; ".join(filter(None, [hit.detail, CAVEATS.get(concept)]))
+                hit.caveat = CAVEATS.get(concept, "")
+                hit.detail = "; ".join(filter(None, [hit.detail, hit.caveat]))
                 return hit
         if spec.sum_concepts:
             parts = [h for c in spec.sum_concepts if (h := self._concept_value(c, spec, period))]
@@ -125,7 +127,8 @@ class FactBook:
                     value=a.value - b.value, unit=a.unit, concept=f"{a.concept} - {b.concept}", start=a.start,
                     end=a.end, accession=a.accession, method="xbrl_derived",
                     detail="; ".join(filter(None, [f"{a.concept}={a.value:,.0f} minus {b.concept}={b.value:,.0f}",
-                                                   CAVEATS.get(minuend)])))
+                                                   CAVEATS.get(minuend)])),
+                    caveat=CAVEATS.get(minuend, ""))
         return None
 
     def _concept_value(self, concept: str, spec: IndicatorSpec, period: ResolvedPeriod) -> ValueHit | None:

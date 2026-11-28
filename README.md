@@ -43,7 +43,7 @@ what is still missing to the next level.
 | 1 | `sec_structured` | XBRL company facts (data.sec.gov), read by code | 8-K / 6-K filings in the window, titled from item codes | not available (SEC publishes no ratings data) |
 | 2 | `sec_document` | Firecrawl agent reads the period's 10-Q/10-K/20-F, or the 6-K exhibits of a 20-F/40-F filer, restricted to those URLs | not used | EDGAR full-text search finds filings naming a rating agency; the agent reads up to three of them |
 | 3 | `official_web` | agent, limited to the issuer's IR site and regulators/exchanges | agent, company press releases only | agent, rating agency releases and the company's credit ratings page |
-| 4 | `open_web` | agent, any source it can cite | agent, established news outlets | agent, news coverage of rating actions |
+| 4 | `open_web` | agent, any source it can cite | agent, established news outlets | agent, news coverage of rating actions; only if levels 2 and 3 found no agency at all |
 
 Level 1 is free and exact. Levels 2 to 4 call the Firecrawl `/v2/agent`
 endpoint, which costs credits.
@@ -73,6 +73,17 @@ flow, capex, cash, current and total assets and liabilities, equity, long-term
 and current debt). Any XBRL concept can be added by name. Ratios such as EBITDA,
 free cash flow, net debt, margins, current ratio, debt to equity and interest
 coverage are computed from whatever was found; debt to EBITDA only for full years.
+
+**Warnings.** An indicator's `warnings` list says when the value may not mean
+exactly what the indicator says: an XBRL fallback concept (long-term debt that
+includes current maturities, a net interest line), or an agent-read row whose
+label shows a broader line (Tesla's "Depreciation, amortization and impairment").
+Derived ratios inherit the warnings of their inputs, and the CLI marks them with `!`.
+
+**News.** The SEC 8-K/6-K filings in the window are always listed but do not
+count toward `--news-target`; the target counts press releases and media items
+only. Otherwise a full year's dozen-plus 8-Ks would fill it before any news is
+fetched. `--news-extend-days 45` widens the window to catch the earnings release.
 
 **Credit ratings.** `ratings` lists every record found; `ratings_summary` keeps
 one line per agency for the period. A record looks like this (Wells Fargo,
@@ -110,10 +121,18 @@ from its own 10-Q):
   quote names the rating kind (S&P's "Issuer Credit Rating AA+/Stable/A-1+" is
   often attached to the short-term row only). `provenance.detail` says so.
 - An agency counts as covered, and stops the ladder, only with a strong
-  long-term (issuer or senior unsecured) rating of the parent. Weak records,
-  subsidiaries and short-term ratings stay in `ratings` but do not count.
-- `ratings_summary` takes, per agency, the latest covering record; an issuer
-  rating wins a tie with senior unsecured.
+  long-term (issuer or senior unsecured) rating of the parent. Weak records and
+  subsidiaries stay in `ratings` but do not count. With `--need-short-term`, an
+  agency also needs a strong short-term rating of the parent to count.
+- Level 4 (open web) runs only when levels 2 and 3 found no agency at all. If an
+  agency's own site turned up S&P and Moody's but not Fitch, Fitch most likely
+  does not rate the company, and the open web only finds ratings of other
+  entities: for Tesla it returned 32 Fitch ratings of lease ABS tranches and cost
+  65 credits.
+- `ratings_summary` has one line per agency: the latest strong long-term rating
+  of the parent (`rating`, `score`; an issuer rating wins a tie with senior
+  unsecured) and the latest strong short-term one (`short_term_rating`). Either
+  side is empty when it was not found.
 
 **Provenance.** Every value, news item and rating carries `provenance.tier`,
 `tier_name`, `method` and `source_url`. The `ladder` list in the report shows

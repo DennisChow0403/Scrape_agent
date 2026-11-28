@@ -40,6 +40,7 @@ class Settings:
     news_target: int = 10
     news_extend_days: int = 0        # widen the news window past period end (earnings releases come later)
     agencies: tuple[str, ...] = ("S&P", "Moody's", "Fitch")
+    need_short_term: bool = False    # an agency counts as covered only with a short-term rating too
 
     def to_dict(self) -> dict:
         return {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.__dict__.items()}
