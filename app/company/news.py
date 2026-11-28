@@ -8,7 +8,8 @@
 The SEC filings are always listed but do not count toward `news_target`: a full
 year has a dozen or more 8-Ks (Tesla FY2025: 14), which would otherwise fill the
 quota and stop the ladder before any actual news is fetched. The target counts
-press releases and media items only.
+press releases and media items only. It is per quarter (a year gets four times
+as much), and media keep at least half of it.
 
 Level 2 is not used here: an 8-K's own text adds little over its item codes.
 Items dated outside the window are dropped by code, whatever the agent returns.
@@ -57,7 +58,11 @@ CATEGORIES = ["earnings", "guidance", "m&a", "financing", "credit_rating", "mana
 
 def collect(ctx: Context) -> list[NewsItem]:
     start, end = ctx.window(ctx.settings.news_extend_days)
-    target = ctx.settings.news_target
+    # news_target is per quarter, so a year asks for four times as much.
+    target = ctx.settings.news_target * (4 if ctx.period.is_annual else 1)
+    # Media keep at least half of it: a company's own newsroom is mostly earnings and
+    # delivery releases (Tesla FY2025: 8 of 8), and would otherwise use up the target.
+    media_reserve = target // 2 if ctx.allows(4) else 0
     items: list[NewsItem] = []
     seen: set[str] = set()
 
@@ -83,12 +88,14 @@ def collect(ctx: Context) -> list[NewsItem]:
     for tier in (3, 4):
         if fetched >= target or not ctx.allows(tier):
             break
-        want = target - fetched
+        want = (target - media_reserve) if tier == 3 else (target - fetched)
         result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, start, end, want), SCHEMA)
         if result is None:
             continue
         added, dropped = 0, 0
         for row in (result.data or {}).get("items", []) if isinstance(result.data, dict) else []:
+            if added >= want:
+                break
             url = (row.get("url") or "").strip()
             when = parse_date(row.get("date"))
             if not url or not row.get("title") or url in seen:

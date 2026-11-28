@@ -7,8 +7,12 @@ is what the company says about its own ratings:
                     window that name a rating agency; the agent reads at most three of
                     them, locked to those URLs. No hits = no agent run, no credits.
   3 official_web    rating agency press releases (Fitch, Moody's, S&P, DBRS Morningstar,
-                    KBRA, AM Best) and the company's own IR credit-ratings page.
-  4 open_web        news coverage of rating actions.
+                    KBRA, AM Best) and the company's own IR credit-ratings page. If some
+                    agencies are found and others are not, one targeted retry names only
+                    the missing ones and their own sites (a single run can miss an agency).
+  4 open_web        news coverage of rating actions, only if levels 2 and 3 found no
+                    agency at all; an agency still missing after the retry is taken as
+                    not rating the company.
 
 Each record says who is rated (`rated_entity`, `entity_role`) and what is rated
 (`rating_class`). Code then grades the evidence: a record is weak when its URL is a
@@ -67,30 +71,7 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
 
     ctx.record(SECTION, 1, "skipped", message="SEC publishes no ratings data; starting at level 2")
 
-    for tier in (2, 3, 4):
-        if targets <= covered() or not ctx.allows(tier):
-            break
-        if tier == 4 and long_covered():
-            # Agencies publish their own ratings. If the official sources found some agencies but not
-            # others, the missing ones most likely do not rate the company, and the open web only
-            # turns up ratings of other entities (Tesla: 32 Fitch ABS tranche ratings, 65 credits).
-            ctx.record(SECTION, 4, "skipped",
-                       message=f"official sources already found {', '.join(sorted(long_covered()))}; an agency "
-                               "missing there most likely does not rate the company")
-            break
-        missing = sorted(targets - covered())
-        if tier == 2:
-            urls = _fts_documents(ctx, window_end)
-            if not urls:
-                ctx.record(SECTION, 2, "empty" if ctx.cid else "skipped",
-                           message="no filing in the window names a rating agency" if ctx.cid else "not an SEC registrant")
-                continue
-            result = ctx.run_agent(SECTION, 2, _prompt(ctx, tier, missing, window_end, urls), SCHEMA,
-                                   urls=urls, strict_urls=True)
-        else:
-            result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, missing, window_end, None), SCHEMA)
-        if result is None:
-            continue
+    def absorb(tier: int, result, note: str | None = None) -> None:
         before = long_covered()
         dropped = 0
         batch: list[RatingItem] = []
@@ -111,11 +92,54 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
         status = "failed" if not result.ok else ("ok" if targets <= covered() else ("partial" if newly else "empty"))
         short_missing = sorted(long_covered() - covered()) if need_short else []
         msg = "; ".join(filter(None, [
+            note,
             result.error,
             f"no short-term rating found for {', '.join(short_missing)}" if short_missing else None,
             f"{weak} weak record(s) kept but not counted" if weak else None,
             f"dropped {dropped} (unknown agency, no rating, or dated after {window_end})" if dropped else None]))
         ctx.record(SECTION, tier, status, found=newly, message=msg or None, result=result)
+
+    level3_ran = False
+    for tier, retry in ((2, False), (3, False), (3, True), (4, False)):
+        if targets <= covered() or not ctx.allows(tier):
+            break
+        missing = sorted(targets - covered())
+        if retry:
+            # One agent run can miss an agency that does rate the company (Tesla: Moody's Baa3 was
+            # found on one run and not on the next). Before concluding anything, look once more on
+            # official sources, naming only the missing agencies and their own sites.
+            if not level3_ran or not long_covered():
+                continue  # level 3 never ran, or found nothing at all: the open web decides
+            result = ctx.run_agent(SECTION, 3, _retry_prompt(ctx, missing, long_covered(), window_end), SCHEMA)
+            if result is not None:
+                absorb(3, result, note=f"targeted retry for {', '.join(missing)}")
+            continue
+        if tier == 4 and long_covered():
+            # Agencies publish their own ratings. An agency still missing after a targeted look at
+            # its own site most likely does not rate the company, and the open web only turns up
+            # ratings of other entities (Tesla: 32 Fitch ABS tranche ratings, 65 credits).
+            unrated = sorted(targets - long_covered())
+            short_only = sorted(set(missing) - set(unrated))
+            ctx.record(SECTION, 4, "skipped", message="; ".join(filter(None, [
+                f"official sources found {', '.join(sorted(long_covered()))}",
+                f"{', '.join(unrated)} still missing after a targeted retry, most likely not rating the company"
+                if unrated else None,
+                f"no short-term rating found for {', '.join(short_only)}" if short_only else None])))
+            break
+        if tier == 2:
+            urls = _fts_documents(ctx, window_end)
+            if not urls:
+                ctx.record(SECTION, 2, "empty" if ctx.cid else "skipped",
+                           message="no filing in the window names a rating agency" if ctx.cid else "not an SEC registrant")
+                continue
+            result = ctx.run_agent(SECTION, 2, _prompt(ctx, tier, missing, window_end, urls), SCHEMA,
+                                   urls=urls, strict_urls=True)
+        else:
+            result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, missing, window_end, None), SCHEMA)
+        if result is None:
+            continue
+        level3_ran = level3_ran or tier == 3
+        absorb(tier, result)
 
     items.sort(key=lambda r: (AGENCIES.index(r.agency), not r.is_parent, r.rating_class, r.date or "", r.provenance.tier))
     return items, summarize(items)
@@ -355,3 +379,27 @@ def _prompt(ctx: Context, tier: int, agencies: list[str], window_end, urls: list
     if urls:
         lines.append("Documents: " + ", ".join(urls))
     return "\n".join(lines)
+
+
+def _retry_prompt(ctx: Context, missing: list[str], found: set[str], window_end) -> str:
+    """A second, narrower look at official sources for the agencies the first run missed."""
+    wants = []
+    for agency in missing:
+        sites = " or ".join(AGENCY_DOMAINS.get(agency, ())) or "its own website"
+        need = "its short-term rating" if agency in found else (
+            "its long-term issuer (or senior unsecured) rating" + (" and its short-term rating"
+                                                                   if ctx.settings.need_short_term else ""))
+        wants.append(f"- {agency}: on {sites}, find {need} for the company")
+    return "\n".join([
+        f"A search of official sources for the credit ratings of {ctx.company_line()} found "
+        f"{', '.join(sorted(found)) or 'nothing'}, but not the following. Look again, one agency at a time, "
+        "on that agency's own website: its issuer page for the company, or its latest rating action press "
+        f"release dated on or before {window_end.isoformat()}.",
+        *wants,
+        f"Period of interest: {ctx.period_line()}.",
+        "Report only ratings of the listed parent company, with rated_entity and entity_role filled in. "
+        "For every rating give the URL of the specific page that shows it (not a homepage) and copy one sentence "
+        "or table row from that page verbatim as evidence; the evidence must contain the rating symbol.",
+        "If the agency's site shows it does not rate the company, or you cannot find a rating there, leave that "
+        "agency out. Do not report ratings of subsidiaries, securitization trusts or individual bond issues.",
+    ])
