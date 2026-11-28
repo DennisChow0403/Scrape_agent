@@ -39,7 +39,7 @@ CURRENT_REPORT_FORMS = {"8-K", "8-K/A", "6-K", "6-K/A"}
 _NAME_NOISE = re.compile(r"\b(incorporated|inc|corporation|corp|company|co|ltd|limited|plc|holdings?|group|the|sa|ag|nv|se)\b")
 
 
-def _norm_name(name: str) -> str:
+def norm_name(name: str) -> str:
     name = re.sub(r"[^a-z0-9 ]", " ", name.lower())
     return " ".join(_NAME_NOISE.sub(" ", name).split())
 
@@ -175,11 +175,11 @@ class SecClient:
             if row["ticker"].upper() == ticker:
                 return CompanyId(row["cik_str"], row["ticker"], row["title"])
 
-        target = _norm_name(q)
+        target = norm_name(q)
         if not target:
             return None
-        exact = [r for r in rows if _norm_name(r["title"]) == target]
-        starts = [r for r in rows if _norm_name(r["title"]).startswith(target)]
+        exact = [r for r in rows if norm_name(r["title"]) == target]
+        starts = [r for r in rows if norm_name(r["title"]).startswith(target)]
         pool = exact or starts
         if not pool:
             return None

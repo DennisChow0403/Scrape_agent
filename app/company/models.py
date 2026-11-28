@@ -35,15 +35,36 @@ class NewsItem(BaseModel):
 
 
 class RatingItem(BaseModel):
-    agency: str
-    rating: str
-    rating_type: str | None = None
+    agency: str = Field(description="the rating agency")
+    rating: str = Field(description="rating symbol as printed, e.g. A1, BBB+, P-1")
+    rating_class: str = Field("other", description="issuer_long_term | senior_unsecured | senior_secured | "
+                                                   "subordinated | short_term | other")
+    rating_type: str | None = Field(None, description="what is rated, in the source's own words")
+    rated_entity: str | None = Field(None, description="legal name of the rated entity as stated")
+    entity_role: str = Field("unknown", description="parent | subsidiary | debt_issue | unknown")
+    is_parent: bool = Field(False, description="parent company rating (role, or name match when role is unknown)")
     outlook: str | None = None
     action: str | None = None
     date: str | None = None
+    score: float | None = Field(None, description="PCI scale (AAA=100, AA+=95.5); long-term S&P/Moody's/Fitch only")
     url: str | None = None
     evidence: str | None = None
+    evidence_strength: str = Field("strong", description="strong | weak; weak records never count as coverage")
+    weak_reasons: list[str] = Field(default_factory=list)
     provenance: Provenance
+
+
+class RatingSummary(BaseModel):
+    """One line per agency: the parent's long-term rating that best describes the period."""
+    agency: str
+    rating: str
+    rating_class: str
+    rated_entity: str | None = None
+    outlook: str | None = None
+    date: str | None = None
+    score: float | None = None
+    url: str | None = None
+    tier: int
 
 
 class TierAttempt(BaseModel):
@@ -77,6 +98,7 @@ class CompanyReport(BaseModel):
     derived: list[Indicator] = Field(default_factory=list)
     news: list[NewsItem] = Field(default_factory=list)
     ratings: list[RatingItem] = Field(default_factory=list)
+    ratings_summary: list[RatingSummary] = Field(default_factory=list)
     ladder: list[TierAttempt] = Field(default_factory=list)
     credits_used: float = Field(0.0, description="sum of creditsUsed reported by Firecrawl (can under-report)")
     credits_upper_bound: float = Field(0.0, description="worst-case spend the budget charged")

@@ -98,9 +98,18 @@ def print_report(r: CompanyReport) -> None:
         for n in r.news:
             print(f"  {n.date}  T{n.provenance.tier}  {n.title[:90]}")
     if "ratings" in r.settings.get("sections", []):
-        print(f"\nRatings ({len(r.ratings)})")
+        print("\nRatings summary (parent, long-term, strong evidence)")
+        for s in r.ratings_summary:
+            score = f"{s.score:g}" if s.score is not None else "-"
+            print(f"  {s.agency:8s} {s.rating:6s} score={score:5s} {s.rating_class:17s} {s.outlook or '':9s} "
+                  f"{s.date or '':10s} T{s.tier}  {s.rated_entity or ''}")
+        if not r.ratings_summary:
+            print("  none")
+        print(f"All rating records ({len(r.ratings)})")
         for x in r.ratings:
-            print(f"  {x.agency:8s} {x.rating:6s} {x.rating_type or '':32.32s} {x.outlook or '':10s} {x.date or '':10s} T{x.provenance.tier}")
+            flag = "" if x.evidence_strength == "strong" else f"  WEAK: {'; '.join(x.weak_reasons)}"
+            print(f"  {x.agency:8s} {x.rating:6s} {x.rating_class:17s} {x.entity_role:10s} {x.date or '':10s} "
+                  f"T{x.provenance.tier}  {(x.rated_entity or '')[:30]}{flag}")
 
     print("\nLadder")
     for a in r.ladder:
