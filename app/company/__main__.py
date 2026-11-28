@@ -37,7 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-credits", type=int, default=1000, help="worst-case Firecrawl credit cap for the whole report")
     ap.add_argument("--per-call-credits", type=int, default=250, help="maxCredits for one agent run")
     ap.add_argument("--effort", choices=["low", "medium", "high"], help="agent reasoning effort")
-    ap.add_argument("--news-target", type=int, default=10)
+    ap.add_argument("--news-target", type=int, default=10,
+                    help="press releases + media items per quarter (a year gets 4x); half is kept for media")
     ap.add_argument("--news-extend-days", type=int, default=0,
                     help="widen the news window past period end, e.g. 45 to catch the earnings release")
     ap.add_argument("--agencies", default="S&P,Moody's,Fitch")

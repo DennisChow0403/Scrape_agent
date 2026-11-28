@@ -37,7 +37,7 @@ class Settings:
     use_agent: bool = True
     max_credits: int = 1000          # whole report, worst case
     per_call_credits: int = 250      # maxCredits for one agent run
-    news_target: int = 10
+    news_target: int = 10            # press releases + media items per quarter (x4 for a year)
     news_extend_days: int = 0        # widen the news window past period end (earnings releases come later)
     agencies: tuple[str, ...] = ("S&P", "Moody's", "Fitch")
     need_short_term: bool = False    # an agency counts as covered only with a short-term rating too
