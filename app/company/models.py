@@ -73,6 +73,20 @@ class RatingSummary(BaseModel):
     short_term_tier: int | None = None
 
 
+class MarketData(BaseModel):
+    """Market cap and EV at the period end: filing share count (where possible) x Seeking Alpha close."""
+    price: float | None = None
+    price_date: str | None = Field(None, description="the period end, or the previous trading day")
+    shares: float | None = Field(None, description="after any ADR / share-class / split adjustment in notes")
+    shares_date: str | None = None
+    shares_source: str | None = None
+    market_cap: float | None = None
+    enterprise_value: float | None = Field(None, description="market_cap + total_debt - cash")
+    ev_to_revenue: float | None = None
+    ev_to_ebitda: float | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
 class TierAttempt(BaseModel):
     section: str
     tier: int
@@ -105,6 +119,8 @@ class CompanyReport(BaseModel):
     news: list[NewsItem] = Field(default_factory=list)
     ratings: list[RatingItem] = Field(default_factory=list)
     ratings_summary: list[RatingSummary] = Field(default_factory=list)
+    market: MarketData | None = None
+    crosscheck: dict | None = Field(None, description="financials compared with Seeking Alpha for the same period")
     ladder: list[TierAttempt] = Field(default_factory=list)
     credits_used: float = Field(0.0, description="sum of creditsUsed reported by Firecrawl (can under-report)")
     credits_upper_bound: float = Field(0.0, description="worst-case spend the budget charged")

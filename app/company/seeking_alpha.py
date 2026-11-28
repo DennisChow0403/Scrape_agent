@@ -116,7 +116,7 @@ class SeekingAlpha:
         return out
 
     def news(self, symbol: str, start: date, end: date, max_pages: int = 15) -> list[dict]:
-        """News in [start, end], newest first, paging until the window is covered."""
+        """News in [start, end], newest first, paging until the window is covered or max_pages."""
         since = int(datetime(start.year, start.month, start.day, tzinfo=timezone.utc).timestamp())
         until = int(datetime(end.year, end.month, end.day, 23, 59, 59, tzinfo=timezone.utc).timestamp())
         items: list[dict] = []
@@ -126,12 +126,63 @@ class SeekingAlpha:
             data = payload.get("data", [])
             for x in data:
                 a = x.get("attributes", {})
-                items.append({"date": (a.get("publishOn") or "")[:10], "title": a.get("title"),
+                items.append({"date": (a.get("publishOn") or "")[:10], "title": a.get("title") or "",
                               "url": "https://seekingalpha.com" + (x.get("links", {}) or {}).get("self", ""),
+                              "comments": int(a.get("commentCount") or 0), "summary": _first_text(a.get("content")),
                               "paywalled": bool(a.get("isPaywalled") or a.get("isLockedPro"))})
             if len(data) < 40:
                 break
         return items
+
+    def closes(self, symbol: str, since: date) -> dict[date, float]:
+        """Daily closes from `since` (or a little before) to today."""
+        age = (date.today() - since).days
+        period = next(p for limit, p in ((330, "1Y"), (1050, "3Y"), (1780, "5Y"), (3600, "10Y"), (10 ** 6, "MAX"))
+                      if age < limit)
+        payload = self.get("/symbols/get-chart", {"symbol": symbol, "period": period})
+        points = (payload or {}).get("attributes", payload) or {}
+        out: dict[date, float] = {}
+        for key, point in points.items() if isinstance(points, dict) else []:
+            if isinstance(point, dict) and isinstance(point.get("close"), (int, float)):
+                try:
+                    out[date.fromisoformat(key[:10])] = float(point["close"])
+                except ValueError:
+                    continue
+        return out
+
+    def market_cap_now(self, symbol: str) -> float | None:
+        payload = self.get("/symbols/get-metrics", {"symbols": symbol, "fields": "marketcap_display"})
+        for item in (payload or {}).get("data", []):
+            value = item.get("attributes", {}).get("value")
+            if isinstance(value, (int, float)):
+                return float(value)
+        return None
+
+
+def _first_text(html: str | None, limit: int = 280) -> str | None:
+    """The opening of an article body, as plain text."""
+    if not html:
+        return None
+    from bs4 import BeautifulSoup
+    text = " ".join(BeautifulSoup(html, "html.parser").get_text(" ").split())
+    if len(text) <= limit:
+        return text or None
+    cut = text[:limit].rsplit(" ", 1)[0]
+    return cut + "..."
+
+
+def indicator_values(rows: dict[str, tuple[str, float]]) -> dict[str, tuple[float, str, str]]:
+    """Our indicator key -> (value, SA row, note), from one column of SA statements."""
+    out: dict[str, tuple[float, str, str]] = {}
+    for key, (names, sign, note) in ROW_MAP.items():
+        hit = next((n for n in names if n in rows), None)
+        if hit:
+            out[key] = (sign * rows[hit][1], hit, note)
+    if "total_debt" in rows and "debt_long" in rows:
+        current = rows["total_debt"][1] - rows["debt_long"][1] - sum(rows[n][1] for n in LEASE_ROWS if n in rows)
+        out["current_debt"] = (current, "total_debt - debt_long - leases",
+                               "SA total debt minus long-term debt and leases")
+    return out
 
 
 def _column(cells: list[dict], period_end: date) -> dict | None:
@@ -182,6 +233,10 @@ def crosscheck(report: dict, sa: SeekingAlpha, tolerance: float = 0.005) -> dict
 
     lines = []
     for ind in report["financials"]:
+        if (ind.get("provenance") or {}).get("method") == "seeking_alpha":
+            lines.append({"key": ind["key"], "ours": ind.get("value"), "seeking_alpha": ind.get("value"),
+                          "sa_row": None, "status": "taken from SA", "note": ""})
+            continue
         if ind["key"] == "current_debt":
             lines.append(line("current_debt", ind.get("value"), sa_current_debt,
                               "total_debt - debt_long - leases", "SA: total debt minus long-term debt and leases"))

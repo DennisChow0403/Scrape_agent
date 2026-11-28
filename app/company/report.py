@@ -7,25 +7,32 @@ from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 
-from app.company import financials, news, ratings
+from app.company import financials, market, news, ratings
 from app.company.firecrawl_agent import FirecrawlAgent
 from app.company.indicators import DEFAULT_INDICATORS, resolve_indicator
 from app.company.ladder import Budget, Context, Settings
-from app.company.models import CompanyInfo, CompanyReport
+from app.company.models import CompanyInfo, CompanyReport, MarketData
 from app.company.periods import parse_period
 from app.company.sec import SecClient
+from app.company.seeking_alpha import SeekingAlpha, crosscheck
 from app.company.xbrl import FactBook, estimated_period, resolve_period
 
 load_dotenv()
 
 
 def build_report(company: str, period: str, *, basis: str | None = None, settings: Settings | None = None,
-                 sec: SecClient | None = None, agent: FirecrawlAgent | None = None) -> CompanyReport:
+                 sec: SecClient | None = None, agent: FirecrawlAgent | None = None,
+                 sa: SeekingAlpha | None = None) -> CompanyReport:
     settings = settings or Settings(indicators=list(DEFAULT_INDICATORS))
     for key in settings.indicators:
         resolve_indicator(key)  # fail fast on a typo, before any network call
     sec = sec or SecClient()
     agent = agent or FirecrawlAgent()
+    if settings.use_seeking_alpha:
+        sa = sa or SeekingAlpha()
+        sa = sa if sa.available else None
+    else:
+        sa = None
     request = parse_period(period, basis)
 
     cid = sec.lookup(company)
@@ -46,7 +53,7 @@ def build_report(company: str, period: str, *, basis: str | None = None, setting
         resolved.notes.append(f"'{company}' not found in SEC's ticker list; SEC levels are skipped")
 
     ctx = Context(company=info, cid=cid, period=resolved, filings=filings, book=book, sec=sec, agent=agent,
-                  settings=settings, budget=Budget(settings.max_credits, settings.per_call_credits))
+                  settings=settings, budget=Budget(settings.max_credits, settings.per_call_credits), sa=sa)
 
     jobs = {"financials": financials.collect, "news": news.collect, "ratings": ratings.collect}
     wanted = [s for s in settings.sections if s in jobs]
@@ -61,9 +68,27 @@ def build_report(company: str, period: str, *, basis: str | None = None, setting
     fin, derived = results.get("financials", ([], []))
     rating_items, rating_summary = results.get("ratings", ([], []))
     ctx.log.sort(key=lambda a: (["financials", "news", "ratings"].index(a.section), a.tier))
-    return CompanyReport(
+
+    # Market data and the cross-check add information without replacing any value, so they
+    # run whenever Seeking Alpha is keyed, whatever --max-tier says about level 4 fills.
+    market_data = None
+    if sa is not None and "financials" in wanted:
+        values = {i.key: i.value for i in fin + derived if i.value is not None}
+        try:
+            market_data = market.compute(ctx, values, sa)
+        except Exception as exc:  # network or throttling: the report stands without it
+            market_data = MarketData(notes=[f"Seeking Alpha market data failed: {exc}"])
+
+    report = CompanyReport(
         company=info, period=resolved.to_dict(), financials=fin, derived=derived,
-        news=results.get("news", []), ratings=rating_items, ratings_summary=rating_summary, ladder=ctx.log,
+        news=results.get("news", []), ratings=rating_items, ratings_summary=rating_summary,
+        market=market_data, ladder=ctx.log,
         credits_used=ctx.budget.reported, credits_upper_bound=ctx.budget.used,
         credits_balance_before=balance_before, credits_balance_after=balance_after,
         settings=settings.to_dict(), generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    if sa is not None and "financials" in wanted and info.ticker:
+        try:
+            report.crosscheck = crosscheck(report.model_dump(), sa)
+        except Exception as exc:  # no SA column for the period, network, throttling
+            report.crosscheck = {"error": str(exc)}
+    return report

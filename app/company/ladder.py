@@ -41,6 +41,7 @@ class Settings:
     news_extend_days: int = 0        # widen the news window past period end (earnings releases come later)
     agencies: tuple[str, ...] = ("S&P", "Moody's", "Fitch")
     need_short_term: bool = False    # an agency counts as covered only with a short-term rating too
+    use_seeking_alpha: bool = True   # level 4 tries Seeking Alpha (free) before the agent; needs RAPIDAPI_KEY
 
     def to_dict(self) -> dict:
         return {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.__dict__.items()}
@@ -96,6 +97,7 @@ class Context:
     agent: FirecrawlAgent
     settings: Settings
     budget: Budget
+    sa: object | None = None         # seeking_alpha.SeekingAlpha when enabled and keyed
     log: list[TierAttempt] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 

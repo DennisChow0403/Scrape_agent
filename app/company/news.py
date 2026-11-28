@@ -17,9 +17,18 @@ Items dated outside the window are dropped by code, whatever the agent returns.
 
 from __future__ import annotations
 
+import math
+import re
+from datetime import timedelta
+
 from app.company.ladder import Context, parse_date
 from app.company.models import NewsItem
-from app.company.sec import CURRENT_REPORT_FORMS
+from app.company.periods import add_months
+from app.company.sec import CURRENT_REPORT_FORMS, norm_name
+
+# First words too common to identify a company on their own ("American", "First", "Bank").
+_GENERIC_FIRST = {"american", "first", "general", "united", "national", "international", "global", "bank",
+                  "new", "the", "southern", "northern", "western", "eastern", "royal", "standard", "capital"}
 
 SECTION = "news"
 
@@ -89,6 +98,12 @@ def collect(ctx: Context) -> list[NewsItem]:
         if fetched >= target or not ctx.allows(tier):
             break
         want = (target - media_reserve) if tier == 3 else (target - fetched)
+        if tier == 4 and ctx.sa is not None:
+            # Non-official sources: Seeking Alpha first (free), the agent only for what is still short.
+            fetched += _from_seeking_alpha(ctx, start, end, want, items, seen)
+            if fetched >= target:
+                break
+            want = target - fetched
         result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, start, end, want), SCHEMA)
         if result is None:
             continue
@@ -117,6 +132,62 @@ def collect(ctx: Context) -> list[NewsItem]:
 
     items.sort(key=lambda n: (n.date or "", n.provenance.tier))
     return items
+
+
+def _name_pattern(ctx: Context) -> re.Pattern | None:
+    """Titles must name the company: its short name, its first distinctive word, or its ticker."""
+    name = norm_name(re.sub(r"\s*/[A-Z]{2}/?\s*$", "", ctx.company.name))
+    words = [re.escape(name)] if name else []
+    first = name.split()[0] if name else ""
+    if len(first) >= 4 and first not in _GENERIC_FIRST:
+        words.append(re.escape(first))
+    alternatives = [rf"\b{w}\b" for w in words]
+    if ctx.company.ticker:
+        alternatives.append(rf"(?-i:\b{re.escape(ctx.company.ticker.upper())}\b)")
+    return re.compile("|".join(alternatives), re.I) if alternatives else None
+
+
+def _from_seeking_alpha(ctx: Context, start, end, want: int, items: list[NewsItem], seen: set[str]) -> int:
+    """Level 4, free part: Seeking Alpha's news feed, filtered to items that name the company.
+
+    The feed is large and noisy (600+ items for Tesla in 2025, many only touching it), so
+    titles must name the company, and within each quarter of the window the most-commented
+    items are kept, which spreads them over the period instead of the last few weeks.
+    """
+    pattern = _name_pattern(ctx)
+    if not ctx.company.ticker or pattern is None:
+        ctx.record(SECTION, 4, "skipped", message="Seeking Alpha: no ticker")
+        return 0
+    windows, cursor = [], start
+    while cursor <= end:
+        stop = min(add_months(cursor, 3) - timedelta(days=1), end)
+        windows.append((cursor, stop))
+        cursor = stop + timedelta(days=1)
+    per_window = math.ceil(want / len(windows))
+    added, raw, relevant = 0, 0, 0
+    titles = {n.title.lower() for n in items}
+    try:
+        for a, b in windows:
+            pool = ctx.sa.news(ctx.company.ticker, a, b, max_pages=4 if len(windows) > 1 else 8)
+            raw += len(pool)
+            hits = [n for n in pool if pattern.search(n["title"]) and n["url"] not in seen
+                    and n["title"].lower() not in titles and parse_date(n["date"]) and a <= parse_date(n["date"]) <= b]
+            relevant += len(hits)
+            for n in sorted(hits, key=lambda n: -n["comments"])[:min(per_window, want - added)]:
+                seen.add(n["url"])
+                titles.add(n["title"].lower())
+                added += 1
+                items.append(NewsItem(
+                    title=n["title"], date=n["date"], url=n["url"], source="Seeking Alpha", summary=n["summary"],
+                    provenance=ctx.provenance(4, "seeking_alpha", n["url"],
+                                              f"{n['comments']} comments" + ("; paywalled" if n["paywalled"] else ""))))
+    except Exception as exc:  # network, throttling, or a non-JSON reply
+        ctx.record(SECTION, 4, "failed", found=[f"{added} items"], message=f"Seeking Alpha: {exc}")
+        return added
+    ctx.record(SECTION, 4, "ok" if added else "empty", found=[f"{added} items"],
+               message=f"Seeking Alpha (free): {relevant} of {raw} items name the company; "
+                       f"kept the most commented per quarter")
+    return added
 
 
 SCHEMA = {

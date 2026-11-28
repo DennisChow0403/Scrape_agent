@@ -44,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agencies", default="S&P,Moody's,Fitch")
     ap.add_argument("--need-short-term", action="store_true",
                     help="an agency counts as found only with a short-term rating too (more agent runs)")
+    ap.add_argument("--no-sa", action="store_true",
+                    help="do not use Seeking Alpha (level 4 fills, market data, cross-check)")
     ap.add_argument("--refresh", action="store_true", help="ignore cached agent results")
     ap.add_argument("--out", default="output", help="directory for the JSON report")
     args = ap.parse_args(argv)
@@ -55,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         per_call_credits=args.per_call_credits, news_target=args.news_target,
         news_extend_days=args.news_extend_days,
         agencies=tuple(a.strip() for a in args.agencies.split(",") if a.strip()),
-        need_short_term=args.need_short_term)
+        need_short_term=args.need_short_term, use_seeking_alpha=not args.no_sa)
     report = build_report(args.company, args.period, basis=args.basis, settings=settings, sec=SecClient(),
                           agent=FirecrawlAgent(refresh=args.refresh, effort=args.effort))
 
@@ -102,6 +104,31 @@ def print_report(r: CompanyReport) -> None:
             warned += [f"{i.key}: {w}" for w in i.warnings]
         for w in warned:
             print(f"  ! {w}")
+    if r.market is not None:
+        m = r.market
+        print("\nMarket (period end)")
+        if m.market_cap is not None:
+            print(f"  price {m.price:,.2f} on {m.price_date} x shares {m.shares / 1e6:,.1f}M ({m.shares_source}, "
+                  f"{m.shares_date}) = market cap {m.market_cap / 1e6:,.1f}M")
+        if m.enterprise_value is not None:
+            multiples = "  ".join(f"{k} {getattr(m, k):.2f}" for k in ("ev_to_revenue", "ev_to_ebitda")
+                                  if getattr(m, k) is not None)
+            print(f"  enterprise value {m.enterprise_value / 1e6:,.1f}M  {multiples}")
+        for note in m.notes:
+            print(f"  note: {note}")
+    if r.crosscheck:
+        if "error" in r.crosscheck:
+            print(f"\nSeeking Alpha cross-check: {r.crosscheck['error']}")
+        else:
+            counts: dict[str, int] = {}
+            for line in r.crosscheck["lines"]:
+                counts[line["status"]] = counts.get(line["status"], 0) + 1
+            print(f"\nSeeking Alpha cross-check ({r.crosscheck['column']}): "
+                  + ", ".join(f"{v} {k}" for k, v in counts.items()))
+            for line in r.crosscheck["lines"]:
+                if line["status"] == "differs":
+                    print(f"  ! {line['key']}: ours {_fmt(line['ours'], 'USD')}, SA {_fmt(line['seeking_alpha'], 'USD')}"
+                          f"{'  (' + line['note'] + ')' if line['note'] else ''}")
     if r.news:
         print(f"\nNews ({len(r.news)})")
         for n in r.news:

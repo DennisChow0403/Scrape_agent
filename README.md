@@ -43,10 +43,11 @@ what is still missing to the next level.
 | 1 | `sec_structured` | XBRL company facts (data.sec.gov), read by code | 8-K / 6-K filings in the window, titled from item codes | not available (SEC publishes no ratings data) |
 | 2 | `sec_document` | Firecrawl agent reads the period's 10-Q/10-K/20-F, or the 6-K exhibits of a 20-F/40-F filer, restricted to those URLs | not used | EDGAR full-text search finds filings naming a rating agency; the agent reads up to three of them |
 | 3 | `official_web` | agent, limited to the issuer's IR site and regulators/exchanges | agent, company press releases only | agent, rating agency releases and the company's credit ratings page; one targeted retry for agencies still missing |
-| 4 | `open_web` | agent, any source it can cite | agent, established news outlets | agent, news coverage of rating actions; only if levels 2 and 3 found no agency at all |
+| 4 | `open_web` | Seeking Alpha statements first (free), then the agent for what they lack | Seeking Alpha news first (free), then the agent, established news outlets | agent, news coverage of rating actions; only if levels 2 and 3 found no agency at all |
 
 Level 1 is free and exact. Levels 2 to 4 call the Firecrawl `/v2/agent`
-endpoint, which costs credits.
+endpoint, which costs credits; at level 4, Seeking Alpha (a vendor, through
+RapidAPI) is tried first because it costs none. `--no-sa` turns it off.
 
 ### Usage
 
@@ -190,12 +191,38 @@ what each level found, skipped or rejected and how many credits it used.
   ignores the cache. SEC responses are cached for 12 hours.
 - `--max-tier 1` or `--no-agent` never calls Firecrawl.
 
-### Cross-check with Seeking Alpha (unofficial API)
+### Seeking Alpha (unofficial API)
 
 `app/company/seeking_alpha.py` reads Seeking Alpha through RapidAPI
-(`RAPIDAPI_KEY` in `.env`, 10,000 requests a month) and compares a finished
-report with it. It is a vendor source: it is used to check and to fill gaps,
-never to overwrite SEC values.
+(`RAPIDAPI_KEY` in `.env`, 10,000 requests a month). It is a vendor source, so
+it never overwrites a value from an official source. When the key is set, the
+report uses it in four places:
+
+- **Level 4 financials.** Indicators no official level found are taken from its
+  standardized statements (in USD), with the warning "vendor value". The agent
+  runs at level 4 only for what Seeking Alpha lacks. Tesla FY2026 Q2's D&A,
+  which Tesla tags with a custom concept, comes from here.
+- **Level 4 news.** Its feed is large and noisy, so only titles naming the
+  company (short name, first distinctive word, or ticker) are kept, and within
+  each quarter of the window the most-commented items. For Tesla FY2025, 384 of
+  607 items named Tesla and 33 were kept; the agent's level-4 run, 85 credits
+  last time, was not needed.
+- **`market`.** Market cap and enterprise value at the period end, on the
+  pci-2026 convention: shares outstanding x the close on the period end (the
+  previous session if it is not a trading day), and EV = market cap +
+  total_debt - cash. The share count comes from the filing when it can
+  (`us-gaap:CommonStockSharesOutstanding` at the period end, else the cover-page
+  `dei:EntityCommonStockSharesOutstanding`), otherwise from Seeking Alpha; the
+  price is Seeking Alpha's. The share count is checked against Seeking Alpha's
+  current market cap and rebased when they sit on an ADR or share-class ratio,
+  and scaled for a stock split after the period end. Banks and insurers (SIC
+  6000-6499) get no EV. EV/revenue and EV/EBITDA are given for full years only.
+- **`crosscheck`.** Each financial indicator compared with Seeking Alpha for the
+  same period, plus total debt excluding leases.
+
+Market data and the cross-check run whenever the key is set, even with
+`--max-tier 1`, since they add information without replacing any value. The
+cross-check can also be run on a saved report:
 
 ```bash
 .venv/bin/python -m app.company.seeking_alpha output/TSLA_FY2025.json           # financials
@@ -219,6 +246,11 @@ What it showed on TSLA FY2025 and AAPL FY2026 Q3:
   exact dates and text) but noisy, and it caught events the agent missed (NHTSA
   probe and California sales-license threat in December 2025). It has no credit
   ratings, and its ratings endpoint returns an HTML page.
+- Picking news by comment count favors debated opinion pieces ("SA Asks: ...")
+  alongside the material events.
+- Its statements are in USD. A foreign filer's report can mix the official
+  values in the reporting currency with Seeking Alpha fills in USD; each value's
+  `unit` says which, and derived ratios then lose their currency.
 
 ### Known limits
 
