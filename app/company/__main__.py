@@ -41,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--news-extend-days", type=int, default=0,
                     help="widen the news window past period end, e.g. 45 to catch the earnings release")
     ap.add_argument("--agencies", default="S&P,Moody's,Fitch")
+    ap.add_argument("--need-short-term", action="store_true",
+                    help="an agency counts as found only with a short-term rating too (more agent runs)")
     ap.add_argument("--refresh", action="store_true", help="ignore cached agent results")
     ap.add_argument("--out", default="output", help="directory for the JSON report")
     args = ap.parse_args(argv)
@@ -51,7 +53,8 @@ def main(argv: list[str] | None = None) -> int:
         max_tier=args.max_tier, use_agent=not args.no_agent, max_credits=args.max_credits,
         per_call_credits=args.per_call_credits, news_target=args.news_target,
         news_extend_days=args.news_extend_days,
-        agencies=tuple(a.strip() for a in args.agencies.split(",") if a.strip()))
+        agencies=tuple(a.strip() for a in args.agencies.split(",") if a.strip()),
+        need_short_term=args.need_short_term)
     report = build_report(args.company, args.period, basis=args.basis, settings=settings, sec=SecClient(),
                           agent=FirecrawlAgent(refresh=args.refresh, effort=args.effort))
 
@@ -89,20 +92,26 @@ def print_report(r: CompanyReport) -> None:
         print(f"  note: {note}")
 
     if r.financials:
-        print("\nFinancials")
+        print("\nFinancials  (! = see warnings below)")
+        warned = []
         for i in r.financials + r.derived:
             src = f"T{i.provenance.tier} {i.provenance.method}" if i.provenance else ""
-            print(f"  {i.key:27s} {_fmt(i.value, i.unit):>24s}  {src}")
+            mark = "!" if i.warnings else " "
+            print(f" {mark}{i.key:27s} {_fmt(i.value, i.unit):>24s}  {src}")
+            warned += [f"{i.key}: {w}" for w in i.warnings]
+        for w in warned:
+            print(f"  ! {w}")
     if r.news:
         print(f"\nNews ({len(r.news)})")
         for n in r.news:
             print(f"  {n.date}  T{n.provenance.tier}  {n.title[:90]}")
     if "ratings" in r.settings.get("sections", []):
-        print("\nRatings summary (parent, long-term, strong evidence)")
+        print("\nRatings summary (parent, strong evidence)")
         for s in r.ratings_summary:
             score = f"{s.score:g}" if s.score is not None else "-"
-            print(f"  {s.agency:8s} {s.rating:6s} score={score:5s} {s.rating_class:17s} {s.outlook or '':9s} "
-                  f"{s.date or '':10s} T{s.tier}  {s.rated_entity or ''}")
+            long = f"{s.rating or '-':6s} score={score:5s} {s.rating_class or '':17s} {s.date or '':10s}"
+            short = f"short-term {s.short_term_rating or '-':5s} {s.short_term_date or '':10s}"
+            print(f"  {s.agency:8s} {long}  {short}  {s.outlook or ''}")
         if not r.ratings_summary:
             print("  none")
         print(f"All rating records ({len(r.ratings)})")

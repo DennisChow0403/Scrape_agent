@@ -54,16 +54,29 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
     # A 10-Q filed ~40 days after the quarter states the ratings as of then; allow for it.
     window_end = max(p.end + timedelta(days=75), p.filing.filing_date if p.filing is not None else p.end)
     targets = set(ctx.settings.agencies)
+    need_short = ctx.settings.need_short_term
     items: list[RatingItem] = []
     seen: set[tuple] = set()
 
-    def covered() -> set[str]:
+    def long_covered() -> set[str]:
         return {r.agency for r in items if counts(r)}
+
+    def covered() -> set[str]:
+        long = long_covered()
+        return long & {r.agency for r in items if counts_short(r)} if need_short else long
 
     ctx.record(SECTION, 1, "skipped", message="SEC publishes no ratings data; starting at level 2")
 
     for tier in (2, 3, 4):
         if targets <= covered() or not ctx.allows(tier):
+            break
+        if tier == 4 and long_covered():
+            # Agencies publish their own ratings. If the official sources found some agencies but not
+            # others, the missing ones most likely do not rate the company, and the open web only
+            # turns up ratings of other entities (Tesla: 32 Fitch ABS tranche ratings, 65 credits).
+            ctx.record(SECTION, 4, "skipped",
+                       message=f"official sources already found {', '.join(sorted(long_covered()))}; an agency "
+                               "missing there most likely does not rate the company")
             break
         missing = sorted(targets - covered())
         if tier == 2:
@@ -78,7 +91,7 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
             result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, missing, window_end, None), SCHEMA)
         if result is None:
             continue
-        before = covered()
+        before = long_covered()
         dropped = 0
         batch: list[RatingItem] = []
         for row in (result.data or {}).get("ratings", []) if isinstance(result.data, dict) else []:
@@ -94,10 +107,12 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
         borrow_evidence(batch)
         weak = sum(i.evidence_strength == "weak" for i in batch)
         items.extend(batch)
-        newly = sorted(covered() - before)
+        newly = sorted(long_covered() - before)
         status = "failed" if not result.ok else ("ok" if targets <= covered() else ("partial" if newly else "empty"))
+        short_missing = sorted(long_covered() - covered()) if need_short else []
         msg = "; ".join(filter(None, [
             result.error,
+            f"no short-term rating found for {', '.join(short_missing)}" if short_missing else None,
             f"{weak} weak record(s) kept but not counted" if weak else None,
             f"dropped {dropped} (unknown agency, no rating, or dated after {window_end})" if dropped else None]))
         ctx.record(SECTION, tier, status, found=newly, message=msg or None, result=result)
@@ -218,19 +233,44 @@ def _is_parent(role: str, entity: str | None, company_name: str) -> bool:
 
 
 def counts(r: RatingItem) -> bool:
+    """A strong long-term (issuer or senior unsecured) rating of the parent."""
     return r.evidence_strength == "strong" and r.is_parent and r.rating_class in COVERING_CLASSES
 
 
+def counts_short(r: RatingItem) -> bool:
+    """A strong short-term rating of the parent."""
+    return r.evidence_strength == "strong" and r.is_parent and r.rating_class == "short_term"
+
+
 def summarize(items: list[RatingItem]) -> list[RatingSummary]:
-    """Per agency, the latest strong long-term parent rating; issuer rating wins a tie with senior unsecured."""
-    best: dict[str, RatingItem] = {}
-    for r in sorted((r for r in items if counts(r)),
-                    key=lambda r: (r.date or "", -COVERING_CLASSES.index(r.rating_class), -r.provenance.tier),
-                    reverse=True):
-        best.setdefault(r.agency, r)
-    return [RatingSummary(agency=a, rating=r.rating, rating_class=r.rating_class, rated_entity=r.rated_entity,
-                          outlook=r.outlook, date=r.date, score=r.score, url=r.url, tier=r.provenance.tier)
-            for a, r in sorted(best.items(), key=lambda kv: AGENCIES.index(kv[0]))]
+    """Per agency: the latest strong long-term and short-term ratings of the parent.
+
+    For long-term, an issuer rating wins a tie with senior unsecured on the same date.
+    """
+    def latest(pool):
+        return sorted(pool, key=lambda r: (r.date or "", -COVERING_CLASSES.index(r.rating_class)
+                                           if r.rating_class in COVERING_CLASSES else 0, -r.provenance.tier),
+                      reverse=True)
+
+    long: dict[str, RatingItem] = {}
+    short: dict[str, RatingItem] = {}
+    for r in latest(r for r in items if counts(r)):
+        long.setdefault(r.agency, r)
+    for r in latest(r for r in items if counts_short(r)):
+        short.setdefault(r.agency, r)
+
+    out = []
+    for agency in sorted(set(long) | set(short), key=AGENCIES.index):
+        lt, st = long.get(agency), short.get(agency)
+        out.append(RatingSummary(
+            agency=agency,
+            rating=lt.rating if lt else None, rating_class=lt.rating_class if lt else None,
+            rated_entity=(lt or st).rated_entity, outlook=(lt or st).outlook,
+            date=lt.date if lt else None, score=lt.score if lt else None,
+            url=lt.url if lt else None, tier=lt.provenance.tier if lt else None,
+            short_term_rating=st.rating if st else None, short_term_date=st.date if st else None,
+            short_term_url=st.url if st else None, short_term_tier=st.provenance.tier if st else None))
+    return out
 
 
 # ---------------------------------------------------------------------- documents and prompt
@@ -309,6 +349,9 @@ def _prompt(ctx: Context, tier: int, agencies: list[str], window_end, urls: list
         scope,
         "Do not report a rating dated after the window. If an agency does not rate the company, leave it out.",
     ]
+    if ctx.settings.need_short_term:
+        lines.insert(4, "Short-term ratings of the parent (short-term issuer rating, commercial paper) are required: "
+                        "report one for every agency that assigns one.")
     if urls:
         lines.append("Documents: " + ", ".join(urls))
     return "\n".join(lines)

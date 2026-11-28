@@ -296,6 +296,7 @@ def company_report(
     news_target: int = 10,
     news_extend_days: int = 0,
     agencies: str = "S&P,Moody's,Fitch",
+    need_short_term: bool = False,
 ):
     """Financials, news and credit ratings for one company and period, down the source ladder."""
     settings = Settings(
@@ -304,6 +305,7 @@ def company_report(
         max_tier=max_tier, max_credits=max_credits, per_call_credits=per_call_credits,
         news_target=news_target, news_extend_days=news_extend_days,
         agencies=tuple(a.strip() for a in agencies.split(",") if a.strip()),
+        need_short_term=need_short_term,
     )
     try:
         return build_report(company, period, settings=settings).model_dump()

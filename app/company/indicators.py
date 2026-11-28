@@ -25,6 +25,9 @@ class IndicatorSpec:
     negate: tuple[str, ...] = ()  # concepts reported with the opposite sign (net income/expense lines)
     additive: bool = True      # can a single quarter be derived as YTD minus prior YTD?
     hint: str = ""             # extra wording for the agent when it has to find the number in a document
+    # (regex on the printed row label, warning): checked on agent-read values, whose label
+    # can show the line is broader or narrower than the indicator.
+    label_warnings: tuple[tuple[str, str], ...] = ()
 
 
 def _g(*names: str) -> tuple[str, ...]:
@@ -49,13 +52,16 @@ CATALOG: dict[str, IndicatorSpec] = {s.key: s for s in [
                      "InterestAndDebtExpense", "ifrs-full:FinanceCosts", "ifrs-full:InterestExpense",
                      "InterestIncomeExpenseNonoperatingNet"),
                   negate=_g("InterestIncomeExpenseNonoperatingNet"),
-                  hint="gross interest expense; say so in the label if only a net figure is shown"),
+                  hint="gross interest expense; say so in the label if only a net figure is shown",
+                  label_warnings=((r"\bnet\b|interest income|interest and other", "net of interest income"),)),
     IndicatorSpec("depreciation_amortization", "Depreciation and amortization", "duration", "currency",
                   _g("DepreciationDepletionAndAmortization", "DepreciationAndAmortization",
                      "DepreciationAmortizationAndAccretionNet",
                      "ifrs-full:DepreciationAndAmortisationExpense",
                      "ifrs-full:AdjustmentsForDepreciationAndAmortisationExpense"),
-                  sum_concepts=_g("Depreciation", "AmortizationOfIntangibleAssets"), sum_min=2),
+                  sum_concepts=_g("Depreciation", "AmortizationOfIntangibleAssets"), sum_min=2,
+                  label_warnings=((r"impairment", "includes impairment, so EBITDA built from it is overstated "
+                                                  "by the impairment amount"),)),
     IndicatorSpec("operating_cash_flow", "Cash from operations", "duration", "currency",
                   _g("NetCashProvidedByUsedInOperatingActivities",
                      "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
