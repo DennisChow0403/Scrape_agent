@@ -99,6 +99,14 @@ class FactBook:
                         return _d(f["start"])
         return None
 
+    def instants(self, concept: str, unit: str = "USD") -> dict[date, float]:
+        """Every balance a company reported for a concept, by date (the first filing's value wins)."""
+        out: dict[date, float] = {}
+        for f in self.units(concept).get(unit, []):
+            if "start" not in f:
+                out.setdefault(_d(f["end"]), float(f["val"]))
+        return out
+
     # ------------------------------------------------------------------ values
 
     def value(self, spec: IndicatorSpec, period: ResolvedPeriod) -> ValueHit | None:
@@ -111,13 +119,26 @@ class FactBook:
                 hit.detail = "; ".join(filter(None, [hit.detail, hit.caveat]))
                 return hit
         if spec.sum_concepts:
-            parts = [h for c in spec.sum_concepts if (h := self._concept_value(c, spec, period))]
+            parts: list[ValueHit] = []
+            skipped: list[str] = []
+            for c in spec.sum_concepts:
+                h = self._concept_value(c, spec, period)
+                if h is None:
+                    continue
+                # Two pieces with exactly the same non-zero value are one line tagged twice
+                # (Darden 2026: ShortTermBorrowings and LongTermDebtCurrent, both 693.6M).
+                twin = next((p for p in parts if h.value != 0 and p.value == h.value), None)
+                if twin:
+                    skipped.append(f"{h.concept} skipped: same value as {twin.concept}, likely the same line tagged twice")
+                    continue
+                parts.append(h)
             if len(parts) >= max(spec.sum_min, 1) and len({p.unit for p in parts}) == 1:
                 return ValueHit(
                     value=sum(p.value for p in parts), unit=parts[0].unit,
                     concept=" + ".join(p.concept for p in parts), start=parts[0].start, end=parts[0].end,
                     accession=parts[0].accession, method="xbrl_sum",
-                    detail="sum of " + ", ".join(f"{p.concept}={p.value:,.0f}" for p in parts))
+                    detail="; ".join(["sum of " + ", ".join(f"{p.concept}={p.value:,.0f}" for p in parts), *skipped]),
+                    caveat="; ".join(skipped))
         if spec.difference:
             minuend, subtrahends = spec.difference
             a = self._concept_value(minuend, spec, period)

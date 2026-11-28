@@ -157,6 +157,19 @@ what each level found, skipped or rejected and how many credits it used.
   match the requested period, a flow must cover one quarter (or one year) rather
   than a year-to-date span, and values are rescaled from the "in millions"
   heading the agent copies. Rejected values are listed in the ladder log.
+- XBRL `LongTermDebt` is defined to include current maturities, but some filers
+  (Tesla, Darden) use it for the non-current part only, while others (Apple)
+  follow the definition. The 10-K debt maturity schedule settles it: if
+  `LongTermDebt` is close to the schedule total, it includes current
+  maturities; if close to the total minus what falls due within a year, it is
+  the non-current part and current debt is added to it. The check uses the
+  schedule nearest the period that has a material amount due within a year
+  (a quarter uses the nearest 10-K), and records the figures in
+  `provenance.detail`. When neither reading fits, the value keeps a warning and
+  current maturities are not added.
+- When pieces of current debt are summed, a piece with exactly the same value as
+  one already counted is skipped as the same line tagged twice (Darden FY2026:
+  `ShortTermBorrowings` and `LongTermDebtCurrent`, both 693.6M).
 - News items dated outside the window and ratings dated after it are dropped.
 
 ### Cost control
@@ -176,6 +189,36 @@ what each level found, skipped or rejected and how many credits it used.
   exact request, so re-running the same report costs nothing. `--refresh`
   ignores the cache. SEC responses are cached for 12 hours.
 - `--max-tier 1` or `--no-agent` never calls Firecrawl.
+
+### Cross-check with Seeking Alpha (unofficial API)
+
+`app/company/seeking_alpha.py` reads Seeking Alpha through RapidAPI
+(`RAPIDAPI_KEY` in `.env`, 10,000 requests a month) and compares a finished
+report with it. It is a vendor source: it is used to check and to fill gaps,
+never to overwrite SEC values.
+
+```bash
+.venv/bin/python -m app.company.seeking_alpha output/TSLA_FY2025.json           # financials
+.venv/bin/python -m app.company.seeking_alpha output/TSLA_FY2025.json --news    # plus SA news
+```
+
+What it showed on TSLA FY2025 and AAPL FY2026 Q3:
+
+- 16 of 17 indicators match for Tesla and all available ones for Apple. Operating
+  income differs for Tesla (4,355 vs 4,745) because Seeking Alpha excludes the
+  390M restructuring charge.
+- It caught a debt error here: Tesla's `total_debt` was 6,584 against 8,153 at
+  Seeking Alpha (excluding leases), because XBRL `LongTermDebt` was assumed to
+  include current maturities. It is now settled from the maturity schedule (see
+  below), and Tesla's FY2025 and FY2026 Q2 totals match Seeking Alpha exactly.
+- Seeking Alpha adds what the report does not collect: total and net debt with
+  leases, EBITDA on its own definition, short-term investments, share counts,
+  employees, and market cap and EV (today's values only).
+- Its statements cover only the last five years and the last five quarters; older
+  columns are locked. Its news list is large (600+ items for Tesla in 2025, with
+  exact dates and text) but noisy, and it caught events the agent missed (NHTSA
+  probe and California sales-license threat in December 2025). It has no credit
+  ratings, and its ratings endpoint returns an HTML page.
 
 ### Known limits
 

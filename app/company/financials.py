@@ -73,10 +73,76 @@ def collect(ctx: Context) -> tuple[list[Indicator], list[Indicator]]:
         msg = "; ".join(filter(None, [result.error, f"rejected: {'; '.join(rejected)}" if rejected else None]))
         ctx.record(SECTION, tier, status, found=list(accepted), message=msg or None, result=result)
 
+    ltd_includes_current = _settle_long_term_debt(ctx, found)
     indicators = []
     for spec in specs:
         indicators.append(found.get(spec.key) or Indicator(key=spec.key, label=spec.label, note="not found at any tier tried"))
-    return indicators, _derive(ctx, found)
+    return indicators, _derive(ctx, found, ltd_includes_current)
+
+
+# ---------------------------------------------------------------------- long-term debt
+
+MATURITIES = tuple(f"us-gaap:LongTermDebtMaturitiesRepaymentsOfPrincipal{s}" for s in (
+    "InNextTwelveMonths", "InYearTwo", "InYearThree", "InYearFour", "InYearFive", "AfterYearFive"))
+
+
+def classify_long_term_debt(book, period_end) -> tuple[bool | None, str]:
+    """Does us-gaap:LongTermDebt include current maturities for this filer?
+
+    The concept is defined to include them, but some filers (Tesla, Darden) tag only the
+    non-current part with it. The 10-K maturity schedule settles it: LongTermDebt is
+    close either to the schedule total or to the total minus what falls due within a year.
+    Tagging practice is stable for a filer, so a quarter without a schedule uses the latest
+    10-K one. Returns (True / False / None for "cannot tell", explanation).
+    """
+    ltd = book.instants("us-gaap:LongTermDebt")
+    schedule = [book.instants(c) for c in MATURITIES]
+    dates = sorted(d for d in ltd if d in schedule[0])
+    if not dates:
+        return None, "no debt maturity schedule in XBRL to check it against"
+    # Only a date with a material amount due within a year can tell the two readings apart
+    # (Darden had nothing due in May 2025). Of those, take the one nearest the period, before
+    # or after: practice can change over a decade (Darden tagged the total in 2012).
+    def due_share(d) -> float:
+        total_d = sum(s[d] for s in schedule if d in s)
+        return schedule[0][d] / total_d if total_d > 0 else 0.0
+    telling = [d for d in dates if due_share(d) >= 0.02] or dates
+    on = min(telling, key=lambda d: (abs((d - period_end).days), d > period_end))
+    total = sum(s[on] for s in schedule if on in s)
+    next12 = schedule[0][on]
+    if total <= 0:
+        return None, f"maturity schedule at {on} is empty"
+    dev_total = abs(ltd[on] - total) / total
+    dev_noncurrent = abs(ltd[on] - (total - next12)) / total
+    facts = (f"at {on}, LongTermDebt {ltd[on] / 1e6:,.0f}M against maturities of {total / 1e6:,.0f}M, "
+             f"{next12 / 1e6:,.0f}M of them due within a year")
+    # Carrying amounts differ from principal by discounts and fees, so allow 5%, but only call it
+    # when the two readings are clearly apart (an incomplete schedule fits neither).
+    if min(dev_total, dev_noncurrent) > 0.05 or abs(dev_total - dev_noncurrent) < 0.02:
+        return None, f"{facts}: fits neither reading clearly"
+    if dev_total < dev_noncurrent:
+        return True, f"{facts}: it is the total, current maturities included"
+    return False, f"{facts}: it is the non-current part"
+
+
+def _settle_long_term_debt(ctx: Context, found: dict[str, Indicator]) -> bool:
+    """Decide whether long_term_debt already holds current maturities, and say so on the indicator."""
+    ltd = found.get("long_term_debt")
+    if ltd is None or ltd.provenance is None or ltd.provenance.tier != 1:
+        return False  # not found, or read by the agent, which was asked for the non-current part
+    concept = (ltd.provenance.detail or "").split(";")[0].strip()
+    if concept not in INCLUDES_CURRENT:
+        return False
+    if concept != "us-gaap:LongTermDebt" or ctx.book is None:
+        return True  # the concept name itself says "including current maturities"
+    includes, why = classify_long_term_debt(ctx.book, ctx.period.end)
+    ltd.warnings = [w for w in ltd.warnings if "current maturities" not in w]
+    ltd.provenance.detail = f"{concept}; {why}"
+    if includes is False:
+        return False
+    ltd.warnings.append(f"includes current maturities ({why})" if includes else
+                        f"may include current maturities; {why}")
+    return True
 
 
 # ---------------------------------------------------------------------- documents
@@ -231,11 +297,10 @@ def _accept(ctx: Context, tier: int, specs: list[IndicatorSpec], data) -> tuple[
 
 # ---------------------------------------------------------------------- derived
 
-def _derive(ctx: Context, found: dict[str, Indicator]) -> list[Indicator]:
+def _derive(ctx: Context, found: dict[str, Indicator], ltd_includes_current: bool) -> list[Indicator]:
     values = {k: v.value for k, v in found.items() if v.value is not None}
     debt_note = None
-    ltd = found.get("long_term_debt")
-    if ltd and ltd.provenance and (ltd.provenance.detail or "").split(";")[0].strip() in INCLUDES_CURRENT:
+    if ltd_includes_current:
         # long_term_debt already holds current maturities; only borrowings that are not
         # long-term debt (short-term loans, commercial paper) may still be added.
         values.pop("current_debt", None)
