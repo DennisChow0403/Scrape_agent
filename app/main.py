@@ -1,18 +1,21 @@
 from html import escape
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from app.services.scraper import fetch_webpage
-from app.services.parser import extract_text
+from app.company.indicators import DEFAULT_INDICATORS
+from app.company.ladder import Settings
+from app.company.report import build_report
+from app.services.scraper import fetch_page_text
 from app.services.llm import summarize_text
 
 app = FastAPI(title="PG Agent Demo", version="0.1.0")
 
 
-def _render_homepage(url: str = "", action: str = "scrape", result: str = "") -> str:
+def _render_homepage(url: str = "", action: str = "scrape", result: str = "", source: str = "") -> str:
     safe_url = escape(url, quote=True)
     safe_result = escape(result)
+    safe_source = escape(source)
     page_title = "Scraped Text Preview" if action == "scrape" else "Summary"
     button_scrape_class = "active" if action == "scrape" else ""
     button_summarize_class = "active" if action == "summarize" else ""
@@ -23,6 +26,7 @@ def _render_homepage(url: str = "", action: str = "scrape", result: str = "") ->
         <section class="card">
           <div class="card-header">
             <h2>{page_title}</h2>
+            <span class="hint">via {safe_source}</span>
           </div>
           <pre>{safe_result}</pre>
         </section>
@@ -104,7 +108,7 @@ def _render_homepage(url: str = "", action: str = "scrape", result: str = "") ->
             color: var(--muted);
           }}
 
-          input[type="url"] {{
+          input[type="url"], input[type="text"], select {{
             width: 100%;
             padding: 14px 16px;
             border-radius: 14px;
@@ -205,6 +209,32 @@ def _render_homepage(url: str = "", action: str = "scrape", result: str = "") ->
             </div>
           </section>
 
+          <section class="card" style="margin-top: 20px;">
+            <form method="get" action="/company">
+              <div>
+                <label for="company">Company (ticker, CIK or name)</label>
+                <input id="company" name="company" type="text" placeholder="AAPL" required />
+              </div>
+              <div>
+                <label for="period">Period</label>
+                <input id="period" name="period" type="text" placeholder="FY2026Q3, FY2025, CY2025Q3" required />
+              </div>
+              <div>
+                <label for="max_tier">Deepest source level</label>
+                <select id="max_tier" name="max_tier">
+                  <option value="1">1 - SEC data only (free, no Firecrawl)</option>
+                  <option value="2">2 - + SEC documents read by the agent</option>
+                  <option value="3">3 - + official web (IR site, rating agencies)</option>
+                  <option value="4" selected>4 - + open web</option>
+                </select>
+              </div>
+              <div class="actions">
+                <button type="submit">Company report (JSON)</button>
+              </div>
+              <div class="hint">Financials, news and credit ratings for one period, each value tagged with the source level it came from. Agent runs can take a few minutes.</div>
+            </form>
+          </section>
+
           {result_block}
         </main>
       </body>
@@ -217,8 +247,7 @@ def home(url: str = "", action: str = "scrape"):
     if not url:
         return _render_homepage()
 
-    html = fetch_webpage(url)
-    text = extract_text(html)
+    text, source = fetch_page_text(url)
 
     if action == "summarize":
         result = summarize_text(text)
@@ -226,7 +255,7 @@ def home(url: str = "", action: str = "scrape"):
         result = text[:3000]
         action = "scrape"
 
-    return _render_homepage(url=url, action=action, result=result)
+    return _render_homepage(url=url, action=action, result=result, source=source)
 
 
 @app.get("/health")
@@ -236,20 +265,47 @@ def health_check():
 
 @app.get("/scrape")
 def scrape(url: str):
-    html = fetch_webpage(url)
-    text = extract_text(html)
+    text, source = fetch_page_text(url)
     return {
         "url": url,
+        "source": source,
         "text_preview": text[:1000]
     }
 
 
 @app.get("/summarize")
 def summarize(url: str):
-    html = fetch_webpage(url)
-    text = extract_text(html)
+    text, source = fetch_page_text(url)
     summary = summarize_text(text)
     return {
         "url": url,
+        "source": source,
         "summary": summary
     }
+
+
+@app.get("/company")
+def company_report(
+    company: str,
+    period: str,
+    sections: str = "financials,news,ratings",
+    indicators: str = "",
+    max_tier: int = Query(4, ge=1, le=4),
+    max_credits: int = 1000,
+    per_call_credits: int = 250,
+    news_target: int = 10,
+    news_extend_days: int = 0,
+    agencies: str = "S&P,Moody's,Fitch",
+):
+    """Financials, news and credit ratings for one company and period, down the source ladder."""
+    settings = Settings(
+        indicators=[s.strip() for s in indicators.split(",") if s.strip()] or list(DEFAULT_INDICATORS),
+        sections=tuple(s.strip() for s in sections.split(",") if s.strip()),
+        max_tier=max_tier, max_credits=max_credits, per_call_credits=per_call_credits,
+        news_target=news_target, news_extend_days=news_extend_days,
+        agencies=tuple(a.strip() for a in agencies.split(",") if a.strip()),
+    )
+    try:
+        return build_report(company, period, settings=settings).model_dump()
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

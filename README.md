@@ -1,2 +1,135 @@
 # Scrape_agent
 This Agent tool use Firecrawl API and LLM to analyze structured financial report
+
+## How it works
+
+1. `app/services/scraper.py` fetches the page. If `FIRECRAWL_API_KEY` is set, it calls Firecrawl's scrape endpoint and gets clean markdown (Firecrawl also parses PDFs, which covers most filed financial reports). If the key is not set, it falls back to `requests` + BeautifulSoup.
+2. `app/services/llm.py` sends the text to OpenAI for a summary. Without an OpenAI key it returns the first 500 characters instead.
+3. `app/main.py` exposes this through a FastAPI app. Every response includes `source` (`firecrawl` or `requests`) so you can see which scraper was actually used.
+
+## Setup
+
+```bash
+uv venv .venv
+uv pip install -r requirements.txt
+cp .env.example .env   # then fill in the keys
+```
+
+## Run
+
+```bash
+.venv/bin/uvicorn app.main:app --reload
+```
+
+Then open http://127.0.0.1:8000.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /` | Web UI (Scrape / Summarize) |
+| `GET /scrape?url=...` | `url`, `source`, first 1000 characters of page text |
+| `GET /summarize?url=...` | `url`, `source`, LLM summary |
+| `GET /company?company=...&period=...` | company report as JSON (see below) |
+| `GET /health` | `{"status": "ok"}` |
+
+## Company report: financials, news and credit ratings for one period
+
+`app/company/` collects three things for a company and a quarter or fiscal year:
+financial indicators, news, and credit ratings. Each section walks the same
+source ladder from the most to the least authoritative source and only carries
+what is still missing to the next level.
+
+| Level | Name | Financials | News | Ratings |
+| --- | --- | --- | --- | --- |
+| 1 | `sec_structured` | XBRL company facts (data.sec.gov), read by code | 8-K / 6-K filings in the window, titled from item codes | not available (SEC publishes no ratings data) |
+| 2 | `sec_document` | Firecrawl agent reads the period's 10-Q/10-K/20-F, or the 6-K exhibits of a 20-F/40-F filer, restricted to those URLs | not used | EDGAR full-text search finds filings naming a rating agency; the agent reads up to three of them |
+| 3 | `official_web` | agent, limited to the issuer's IR site and regulators/exchanges | agent, company press releases only | agent, rating agency releases and the company's credit ratings page |
+| 4 | `open_web` | agent, any source it can cite | agent, established news outlets | agent, news coverage of rating actions |
+
+Level 1 is free and exact. Levels 2 to 4 call the Firecrawl `/v2/agent`
+endpoint, which costs credits.
+
+### Usage
+
+```bash
+.venv/bin/python -m app.company AAPL FY2026Q3                 # all sections, all levels
+.venv/bin/python -m app.company AAPL FY2026Q3 --max-tier 1    # SEC data only, no Firecrawl
+.venv/bin/python -m app.company GOOS FY2027Q1 --sections financials --max-tier 2
+.venv/bin/python -m app.company WFC CY2025Q3 --sections ratings --max-credits 600
+.venv/bin/python -m app.company TSLA FY2025 --indicators revenue,net_income,us-gaap:InventoryNet
+```
+
+The report is printed and written to `output/<TICKER>_<period>.json`. Run
+`python -m app.company -h` for all options.
+
+**Periods.** `2025Q3`, `FY2025Q3` and `FY2025` are fiscal periods as the company
+labels them in its filings (Apple's FY2026 Q3 ended 2026-06-27). `CY2025Q3` is a
+calendar quarter, matched to the fiscal quarter that ends within 46 days of
+2025-09-30; `CY2025` is the fiscal year ending in 2025. The report always states
+the actual start and end dates used.
+
+**Indicators.** The default list is in `app/company/indicators.py` (revenue,
+operating income, net income, diluted EPS, interest expense, D&A, operating cash
+flow, capex, cash, current and total assets and liabilities, equity, long-term
+and current debt). Any XBRL concept can be added by name. Ratios such as EBITDA,
+free cash flow, net debt, margins, current ratio, debt to equity and interest
+coverage are computed from whatever was found; debt to EBITDA only for full years.
+
+**Provenance.** Every value, news item and rating carries `provenance.tier`,
+`tier_name`, `method` and `source_url`. The `ladder` list in the report shows
+what each level found, skipped or rejected and how many credits it used.
+
+### How the numbers are kept honest
+
+- A period is pinned to one filing by accession number. A 10-K also carries last
+  year's comparatives tagged with this year's fiscal year, so filtering on the
+  `fy` field alone picks up the wrong year. Values are as originally reported.
+- 10-Q cash flow statements are year-to-date. A single quarter is derived as
+  YTD minus the previous quarter's YTD with the same start date, and Q4 as the
+  full year minus nine months. The subtraction is recorded in `provenance.detail`.
+  Per-share figures are never derived this way.
+- Agent output is checked by code before it is accepted. The period end must
+  match the requested period, a flow must cover one quarter (or one year) rather
+  than a year-to-date span, and values are rescaled from the "in millions"
+  heading the agent copies. Rejected values are listed in the ladder log.
+- News items dated outside the window and ratings dated after it are dropped.
+
+### Cost control
+
+- `--per-call-credits` (default 250) is sent as `maxCredits` on every agent run
+  and enforced by Firecrawl. `--max-credits` (default 1000) caps the whole
+  report: a level that would exceed what is left is skipped and logged.
+- The agent status endpoint does not reliably report `creditsUsed` (it returned
+  0 on runs that were billed), so a live run that reports nothing is charged its
+  full `maxCredits` against the budget. The budget is therefore a worst-case
+  bound; with the defaults at most four live agent runs happen per report. The
+  report also reads the account balance before and after and prints the
+  difference (account-wide, so other use at the same time shows up too).
+- The agent comes with a few free runs per day; after those, a run that read one
+  filing cost about 20 credits in testing.
+- Completed agent results are cached in `.cache/firecrawl_agent/`, keyed by the
+  exact request, so re-running the same report costs nothing. `--refresh`
+  ignores the cache. SEC responses are cached for 12 hours.
+- `--max-tier 1` or `--no-agent` never calls Firecrawl.
+
+### Known limits
+
+- Companies with no SEC registration (e.g. Tesco) skip levels 1 and 2, and their
+  period dates are calendar estimates; the agent is told to use the company's own
+  closest reporting period.
+- For 20-F/40-F filers, quarterly periods are estimated from the fiscal year end,
+  and numbers come from 6-K exhibits read by the agent.
+- After a holding-company reorganization the ticker points at the new registrant
+  (Exxon Mobil in 2026), whose filings start at the reorganization. The report
+  says so; pass the predecessor's CIK for earlier periods.
+- Some fallback concepts do not mean exactly what the indicator says: interest
+  expense from a net interest line, long-term debt that includes current
+  maturities, total liabilities as total liabilities and equity minus equity.
+  Each such value says so in `provenance.detail`, and `total_debt` does not add
+  current maturities twice.
+- `current_debt` takes the first total-debt concept a company reports, or sums
+  short-term borrowings, commercial paper and current maturities. Check it
+  against the balance sheet for unusual capital structures.
+- Blanks stay blank. Gross profit is not computed for companies that do not
+  report it (banks, utilities, Walmart), and Q4 per-share figures are not derived.
+- Rating agency sites are partly paywalled, so level 3 may find only some
+  agencies. A missing agency is not evidence that the company is unrated.
