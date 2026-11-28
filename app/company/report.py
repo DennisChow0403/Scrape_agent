@@ -1,0 +1,68 @@
+"""Build one company/period report: identify the company, pin the period, run the sections."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+from dotenv import load_dotenv
+
+from app.company import financials, news, ratings
+from app.company.firecrawl_agent import FirecrawlAgent
+from app.company.indicators import DEFAULT_INDICATORS, resolve_indicator
+from app.company.ladder import Budget, Context, Settings
+from app.company.models import CompanyInfo, CompanyReport
+from app.company.periods import parse_period
+from app.company.sec import SecClient
+from app.company.xbrl import FactBook, estimated_period, resolve_period
+
+load_dotenv()
+
+
+def build_report(company: str, period: str, *, basis: str | None = None, settings: Settings | None = None,
+                 sec: SecClient | None = None, agent: FirecrawlAgent | None = None) -> CompanyReport:
+    settings = settings or Settings(indicators=list(DEFAULT_INDICATORS))
+    for key in settings.indicators:
+        resolve_indicator(key)  # fail fast on a typo, before any network call
+    sec = sec or SecClient()
+    agent = agent or FirecrawlAgent()
+    request = parse_period(period, basis)
+
+    cid = sec.lookup(company)
+    filings, book, subs = [], None, None
+    if cid is not None:
+        subs = sec.submissions(cid.cik) or {}
+        start_hint = request.calendar_bounds()[0].replace(year=request.year - 1)
+        filings = sec.filings(cid.cik, since=start_hint)
+        facts = sec.company_facts(cid.cik)
+        book = FactBook(facts) if facts else None
+        info = CompanyInfo(query=company, name=subs.get("name") or cid.name, ticker=cid.ticker, cik=cid.cik,
+                           sec_registrant=True, sic=subs.get("sic"), sic_description=subs.get("sicDescription"),
+                           fiscal_year_end=subs.get("fiscalYearEnd"), exchanges=subs.get("exchanges") or [])
+        resolved = resolve_period(request, filings, book, info.fiscal_year_end)
+    else:
+        info = CompanyInfo(query=company, name=company)
+        resolved = estimated_period(request, None, [])
+        resolved.notes.append(f"'{company}' not found in SEC's ticker list; SEC levels are skipped")
+
+    ctx = Context(company=info, cid=cid, period=resolved, filings=filings, book=book, sec=sec, agent=agent,
+                  settings=settings, budget=Budget(settings.max_credits, settings.per_call_credits))
+
+    jobs = {"financials": financials.collect, "news": news.collect, "ratings": ratings.collect}
+    wanted = [s for s in settings.sections if s in jobs]
+    may_spend = settings.use_agent and settings.max_tier >= 2 and agent.available
+    balance_before = agent.remaining_credits() if may_spend else None
+    with ThreadPoolExecutor(max_workers=len(wanted) or 1) as pool:
+        futures = {name: pool.submit(jobs[name], ctx) for name in wanted}
+        results = {name: f.result() for name, f in futures.items()}
+    live_runs = any(a.job_id and not a.from_cache for a in ctx.log)
+    balance_after = agent.remaining_credits() if may_spend and live_runs else balance_before
+
+    fin, derived = results.get("financials", ([], []))
+    ctx.log.sort(key=lambda a: (["financials", "news", "ratings"].index(a.section), a.tier))
+    return CompanyReport(
+        company=info, period=resolved.to_dict(), financials=fin, derived=derived,
+        news=results.get("news", []), ratings=results.get("ratings", []), ladder=ctx.log,
+        credits_used=ctx.budget.reported, credits_upper_bound=ctx.budget.used,
+        credits_balance_before=balance_before, credits_balance_after=balance_after,
+        settings=settings.to_dict(), generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))

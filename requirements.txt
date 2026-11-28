@@ -7,4 +7,4 @@ beautifulsoup4
 certifi
 urllib3
 openai
-python-dotenv
+firecrawl-py>=4,<5

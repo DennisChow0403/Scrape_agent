@@ -1,0 +1,144 @@
+"""News for the period down the ladder, until `news_target` dated items are collected.
+
+  1 sec_structured  8-K / 6-K current reports filed in the window, titled from their
+                    item codes (Item 2.02 = results, 5.02 = officer change, ...). Free.
+  3 official_web    the agent lists the company's own press releases in the window.
+  4 open_web        the agent lists coverage by established news outlets in the window.
+
+Level 2 is not used here: an 8-K's own text adds little over its item codes.
+Items dated outside the window are dropped by code, whatever the agent returns.
+"""
+
+from __future__ import annotations
+
+from app.company.ladder import Context, parse_date
+from app.company.models import NewsItem
+from app.company.sec import CURRENT_REPORT_FORMS
+
+SECTION = "news"
+
+ITEMS_8K = {
+    "1.01": ("Entry into a material definitive agreement", "agreement"),
+    "1.02": ("Termination of a material definitive agreement", "agreement"),
+    "1.03": ("Bankruptcy or receivership", "legal"),
+    "1.05": ("Material cybersecurity incident", "operations"),
+    "2.01": ("Completion of acquisition or disposition of assets", "m&a"),
+    "2.02": ("Results of operations and financial condition", "earnings"),
+    "2.03": ("Creation of a direct financial obligation", "financing"),
+    "2.04": ("Triggering event accelerating a financial obligation", "financing"),
+    "2.05": ("Costs of exit or disposal activities", "restructuring"),
+    "2.06": ("Material impairment", "earnings"),
+    "3.01": ("Notice of delisting or listing rule failure", "legal"),
+    "3.02": ("Unregistered sale of equity securities", "financing"),
+    "3.03": ("Material modification to rights of security holders", "governance"),
+    "4.01": ("Change in certifying accountant", "governance"),
+    "4.02": ("Non-reliance on previously issued financial statements", "earnings"),
+    "5.01": ("Change in control", "m&a"),
+    "5.02": ("Departure or appointment of directors or officers", "management"),
+    "5.03": ("Amendment to articles or bylaws; change in fiscal year", "governance"),
+    "5.07": ("Shareholder vote results", "governance"),
+    "7.01": ("Regulation FD disclosure", "other"),
+    "8.01": ("Other events", "other"),
+    "9.01": ("Financial statements and exhibits", "other"),
+}
+CATEGORIES = ["earnings", "guidance", "m&a", "financing", "credit_rating", "management", "legal",
+              "governance", "restructuring", "agreement", "product", "operations", "other"]
+
+
+def collect(ctx: Context) -> list[NewsItem]:
+    start, end = ctx.window(ctx.settings.news_extend_days)
+    target = ctx.settings.news_target
+    items: list[NewsItem] = []
+    seen: set[str] = set()
+
+    # ---- 1: SEC current reports
+    if ctx.cid is None:
+        ctx.record(SECTION, 1, "skipped", message="not an SEC registrant")
+    else:
+        for f in sorted(ctx.filings, key=lambda f: f.filing_date):
+            if f.form not in CURRENT_REPORT_FORMS or not (start <= f.filing_date <= end):
+                continue
+            codes = [c.strip() for c in f.items.split(",") if c.strip()]
+            named = [c for c in codes if c != "9.01"] or codes
+            title = "; ".join(f"Item {c} {ITEMS_8K.get(c, ('', ''))[0]}".strip() for c in named) or (f.description or f.form)
+            category = next((ITEMS_8K[c][1] for c in named if c in ITEMS_8K), "other")
+            items.append(NewsItem(
+                title=f"{f.form}: {title}", date=f.filing_date.isoformat(), url=f.url, source="SEC EDGAR",
+                category=category, provenance=ctx.provenance(1, "sec_index", f.index_url, f.accession)))
+            seen.add(f.url)
+        ctx.record(SECTION, 1, "ok" if items else "empty", found=[f"{len(items)} filings"])
+
+    # ---- 3, 4: agent
+    for tier in (3, 4):
+        if len(items) >= target or not ctx.allows(tier):
+            break
+        want = target - len(items)
+        result = ctx.run_agent(SECTION, tier, _prompt(ctx, tier, start, end, want), SCHEMA)
+        if result is None:
+            continue
+        added, dropped = 0, 0
+        for row in (result.data or {}).get("items", []) if isinstance(result.data, dict) else []:
+            url = (row.get("url") or "").strip()
+            when = parse_date(row.get("date"))
+            if not url or not row.get("title") or url in seen:
+                continue
+            if when is None or not (start <= when <= end):
+                dropped += 1
+                continue
+            seen.add(url)
+            added += 1
+            category = row.get("category") if row.get("category") in CATEGORIES else "other"
+            items.append(NewsItem(
+                title=row["title"].strip(), date=when.isoformat(), url=url, source=row.get("source_name"),
+                summary=row.get("summary"), category=category,
+                provenance=ctx.provenance(tier, "agent", url, row.get("source_type"))))
+        status = "failed" if not result.ok else ("ok" if added else "empty")
+        msg = "; ".join(filter(None, [result.error, f"dropped {dropped} outside {start}..{end} or undated" if dropped else None]))
+        ctx.record(SECTION, tier, status, found=[f"{added} items"], message=msg or None, result=result)
+
+    items.sort(key=lambda n: (n.date or "", n.provenance.tier))
+    return items
+
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "date": {"type": "string", "description": "publication date, YYYY-MM-DD"},
+                    "source_name": {"type": "string", "description": "publisher, e.g. 'Company press release', 'Reuters'"},
+                    "url": {"type": "string"},
+                    "summary": {"type": "string", "description": "one or two sentences on what happened"},
+                    "category": {"type": "string", "enum": CATEGORIES},
+                    "source_type": {"type": "string", "enum": ["company", "regulator", "rating_agency", "news_media", "other"]},
+                },
+                "required": ["title", "date", "url", "source_name"],
+            },
+        }
+    },
+    "required": ["items"],
+}
+
+
+def _prompt(ctx: Context, tier: int, start, end, want: int) -> str:
+    if tier == 3:
+        scope = ("Only official announcements: press releases and news posted by the company itself on its "
+                 "investor relations site or newsroom, or on a press-release wire issued by the company. "
+                 "No third-party news coverage.")
+    else:
+        scope = ("Coverage by established news organisations (e.g. Reuters, AP, Bloomberg, Wall Street Journal, "
+                 "Financial Times, CNBC, and major trade publications for the company's industry). "
+                 "Skip press-release reposts, stock-tip sites, and pages with no clear publication date.")
+    return "\n".join([
+        f"Find the most important news about {ctx.company_line()} published between {start.isoformat()} and "
+        f"{end.isoformat()} (inclusive).",
+        f"Context: this window covers {ctx.period_line()}.",
+        scope,
+        f"Return up to {want} items, most material first (earnings, guidance, M&A, financing, credit ratings, "
+        "management changes, litigation, major operational events). Every item must have its real publication "
+        "date inside the window and the URL of the page it came from.",
+    ])
