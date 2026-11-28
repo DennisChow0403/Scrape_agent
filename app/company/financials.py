@@ -54,6 +54,12 @@ def collect(ctx: Context) -> tuple[list[Indicator], list[Indicator]]:
         missing_specs = [s for s in specs if s.key not in found]
         if not missing_specs or not ctx.allows(tier):
             break
+        if tier == 4 and ctx.sa is not None:
+            # Non-official sources: Seeking Alpha first (free), the agent only for what it lacks.
+            found.update(_fill_from_seeking_alpha(ctx, missing_specs))
+            missing_specs = [s for s in specs if s.key not in found]
+            if not missing_specs:
+                break
         if tier == 2:
             urls = _period_documents(ctx)
             if not urls:
@@ -78,6 +84,44 @@ def collect(ctx: Context) -> tuple[list[Indicator], list[Indicator]]:
     for spec in specs:
         indicators.append(found.get(spec.key) or Indicator(key=spec.key, label=spec.label, note="not found at any tier tried"))
     return indicators, _derive(ctx, found, ltd_includes_current)
+
+
+# ---------------------------------------------------------------------- Seeking Alpha
+
+def _fill_from_seeking_alpha(ctx: Context, specs: list[IndicatorSpec]) -> dict[str, Indicator]:
+    """Level 4, free part: the vendor's standardized statements, for indicators no official source gave."""
+    from app.company.seeking_alpha import indicator_values
+
+    ticker = ctx.company.ticker
+    if not ticker:
+        ctx.record(SECTION, 4, "skipped", message="Seeking Alpha: no ticker")
+        return {}
+    column = ctx.period.end.strftime("%b %Y")
+    try:
+        rows = ctx.sa.statement_rows(ticker, ctx.period.end, ctx.period.is_annual)
+    except Exception as exc:  # network, throttling, or a non-JSON reply
+        ctx.record(SECTION, 4, "failed", message=f"Seeking Alpha: {exc}")
+        return {}
+    if not rows:
+        ctx.record(SECTION, 4, "empty", message=f"Seeking Alpha has no {'annual' if ctx.period.is_annual else 'quarterly'} "
+                                                f"column for {column} (it opens only the last five years and five quarters)")
+        return {}
+    values = indicator_values(rows)
+    out: dict[str, Indicator] = {}
+    for spec in specs:
+        if spec.key not in values:
+            continue
+        value, row, note = values[spec.key]
+        out[spec.key] = Indicator(
+            key=spec.key, label=spec.label, value=value, unit="USD/shares" if spec.unit == "per_share" else "USD",
+            period_start=ctx.period.start.isoformat(), period_end=ctx.period.end.isoformat(),
+            provenance=ctx.provenance(4, "seeking_alpha", f"https://seekingalpha.com/symbol/{ticker}/financials",
+                                      f"row {row}, column {column}"),
+            warnings=["vendor value (Seeking Alpha, standardized, in USD)"] + ([note] if note else []))
+    missing = [s.key for s in specs if s.key not in out]
+    ctx.record(SECTION, 4, "ok" if not missing else ("partial" if out else "empty"), found=list(out),
+               message="Seeking Alpha (free)" + (f"; still missing: {', '.join(missing)}" if missing else ""))
+    return out
 
 
 # ---------------------------------------------------------------------- long-term debt
