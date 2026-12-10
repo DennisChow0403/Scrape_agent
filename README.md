@@ -202,23 +202,34 @@ to review. It never writes into the pci repository.
 .venv/bin/python -m app.company.batch --pci-root ../pci-2026 --period 2026q3 --industries qsr,bank --max-credits-total 3000
 ```
 
+- **Cheapest first.** `--max-tier 2` reads only each company's own SEC filings,
+  and runs the agent only where EDGAR full-text search (free) finds a filing that
+  names a rating agency: 98 of the 285 companies for 2026q3. Running again with
+  `--max-tier 3` redoes only the reports that stopped at level 2 with an agency
+  still missing; their level-2 runs come back from the agent cache.
 - **Roster.** The round's financials CSV when it exists, as pci's
   `new_ratings_csv.py` does; otherwise `api_fetch/<industry>/sec_xbrl_config.json`
   minus companies marked `dropped` or listed in `dropped_<period>.csv`. Each
   company is pinned by CIK, so a delisted or re-tickered one still resolves.
-  Point `--pci-root` at an up-to-date checkout.
+  A company with no CIK in pci's config is not an SEC registrant (Airbus, Siemens,
+  Tesco and others): it is never looked up on SEC by name, because a name lookup
+  can land on a different company (Siemens AG on Siemens Energy), and goes straight
+  to the agencies' sites. Point `--pci-root` at an up-to-date checkout.
 - **Output** goes under `output/pci_ratings_draft/<period>/`:
   - `<industry>_<period>.csv` has pci's columns: agency labels, `as_of` (the
-    pull date, also set when a search found nothing), and `source` with each
-    rating's date and URL. The three S&P/LSEG risk columns stay blank; they come
-    from Refinitiv.
+    pull date), and `source` with each rating's date and URL. `as_of` is also set
+    when nothing was found, but only once the agencies' own sites were searched:
+    SEC filings alone cannot show that a company is unrated. The three S&P/LSEG
+    risk columns stay blank; they come from Refinitiv.
   - `<industry>_<period>_evidence.csv` has one row per company and agency: rating
     date, class, rated entity, URL, quote, short-term rating, other records, and
-    a status (`found`, `not found`, `not run (no agent budget)`,
-    `inconclusive (...)`).
+    a status (`found`, `not found`, `not searched yet (SEC filings only ...)`,
+    `not run (no agent budget)`, `inconclusive (...)`).
 - **Resumable.** Each company's report is saved under `reports/<industry>/`. A
-  rerun skips companies already done (`--refresh` redoes them), and a company
-  that sits in two industries hits the agent cache the second time.
+  rerun skips companies already done (`--refresh` redoes them), except reports
+  whose run did not finish (no budget, agent failure or credit limit) and reports
+  from a shallower `--max-tier` that still miss an agency. A company that sits in
+  two industries hits the agent cache the second time.
   `--max-credits-total` stops starting new companies once the account balance
   has dropped that much.
 - **Checked against pci's own validator.** The QSR 2026Q2 draft passes it with no

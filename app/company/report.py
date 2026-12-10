@@ -22,7 +22,9 @@ load_dotenv()
 
 def build_report(company: str, period: str, *, basis: str | None = None, settings: Settings | None = None,
                  sec: SecClient | None = None, agent: FirecrawlAgent | None = None,
-                 sa: SeekingAlpha | None = None) -> CompanyReport:
+                 sa: SeekingAlpha | None = None, use_sec: bool = True) -> CompanyReport:
+    """`use_sec=False` skips the SEC lookup, for a company the caller knows is not a registrant
+    (a name lookup could otherwise land on a different company with a similar name)."""
     settings = settings or Settings(indicators=list(DEFAULT_INDICATORS))
     for key in settings.indicators:
         resolve_indicator(key)  # fail fast on a typo, before any network call
@@ -35,7 +37,7 @@ def build_report(company: str, period: str, *, basis: str | None = None, setting
         sa = None
     request = parse_period(period, basis)
 
-    cid = sec.lookup(company)
+    cid = sec.lookup(company) if use_sec else None
     filings, book, subs = [], None, None
     if cid is not None:
         subs = sec.submissions(cid.cik) or {}
@@ -50,7 +52,9 @@ def build_report(company: str, period: str, *, basis: str | None = None, setting
     else:
         info = CompanyInfo(query=company, name=company)
         resolved = estimated_period(request, None, [])
-        if looks_like_ticker(company):
+        if not use_sec:
+            resolved.notes.append(f"'{company}' marked as not an SEC registrant by the caller; SEC levels are skipped")
+        elif looks_like_ticker(company):
             resolved.notes.append(
                 f"'{company}' is not a current SEC ticker (delisted, renamed, or not a US filer); SEC levels are "
                 "skipped. For a company that has left the exchange, pass its CIK; otherwise pass the full name")

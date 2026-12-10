@@ -3,6 +3,12 @@
     python -m app.company.batch --pci-root ../pci-2026 --period 2026q3
     python -m app.company.batch --pci-root ../pci-2026 --period 2026q3 --industries qsr,bank --max-credits-total 3000
 
+Cheapest first: `--max-tier 2` reads only the company's own SEC filings, and only for
+companies whose filings name a rating agency (EDGAR full-text search is free). Running
+again with `--max-tier 3` redoes just the reports that stopped at level 2 with an
+agency still missing; their level-2 runs come back from the agent cache. A company only
+reads as unrated (as_of set, cells empty) once the agencies' own sites were searched.
+
 For each industry it reads the roster the way pci's `new_ratings_csv.py` does: the
 round's financials CSV when it exists (so the rosters cannot drift), otherwise
 `api_fetch/<industry>/sec_xbrl_config.json` minus companies marked `dropped` or
@@ -99,6 +105,22 @@ def roster(root: Path, industry: str, token: str) -> tuple[list[dict], str]:
 
 # ---------------------------------------------------------------------- rows from a report
 
+def searched_official(report: dict) -> bool:
+    """Did the ratings ladder get past SEC filings, to the agencies' own sites (level 3)?"""
+    return any(a["section"] == "ratings" and a["tier"] >= 3 and a["status"] != "skipped" for a in report["ladder"])
+
+
+def needs_rerun(report: dict, max_tier: int) -> bool:
+    """A saved report is redone when its run did not finish, or when it stopped at a shallower
+    level than this run allows and an agency is still missing. Agent runs already made come
+    back from the agent cache, so a redo only pays for the new levels."""
+    if run_state(report) is not None:
+        return True
+    done_tier = (report.get("batch") or {}).get("max_tier", 4)
+    found = {s["agency"] for s in report["ratings_summary"] if s.get("rating")}
+    return done_tier < max_tier and not set(AGENCY_COLUMNS) <= found
+
+
 def run_state(report: dict) -> str | None:
     """Why a report has no ratings, when the reason is the run rather than the company."""
     if report["ratings"]:
@@ -125,6 +147,7 @@ def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, lis
 
     summary = {s["agency"]: s for s in report["ratings_summary"]}
     state = run_state(report)
+    official = searched_official(report)
     sources = []
     for agency, column in AGENCY_COLUMNS.items():
         s = summary.get(agency) or {}
@@ -136,7 +159,7 @@ def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, lis
             sources.append(f"{agency} {s['rating']} {s.get('date') or 'undated'} {s.get('url') or ''}".strip())
             status = "found"
         else:
-            status = state or "not found"
+            status = state or ("not found" if official else "not searched yet (SEC filings only; agency sites not run)")
         quote = next((r.get("evidence") for r in report["ratings"]
                       if r["agency"] == agency and r.get("url") == s.get("url") and r["rating"] == s.get("rating")), "")
         evidence.append({
@@ -150,8 +173,9 @@ def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, lis
         pci["as_of"] = pulled
         pci["source"] = ("Scrape_agent draft, pulled " + pulled + " from agency releases / SEC filings; "
                          "for review before keying in. " + " | ".join(sources))
-    elif state is None:
+    elif state is None and official:
         # Searched and found nothing: still a dated pull, so the empty cells are a result, not a gap.
+        # Only after the agencies' own sites were searched: SEC filings alone cannot show a company unrated.
         pci["as_of"] = pulled
         pci["source"] = (f"Scrape_agent draft, pulled {pulled}: no rating of the parent found from "
                          f"{', '.join(AGENCY_COLUMNS)} in SEC filings or on the agencies' sites; for review")
@@ -201,6 +225,8 @@ def main(argv: list[str] | None = None) -> int:
         for company in companies:
             path = report_dir / f"{company['ticker']}.json"
             report = json.loads(path.read_text()) if path.exists() and not args.refresh else None
+            if report is not None and needs_rerun(report, args.max_tier):
+                report = None
             if report is None and not stopped:
                 now = agent.remaining_credits()
                 spent = (start - now) if start is not None and now is not None else 0
@@ -215,14 +241,17 @@ def main(argv: list[str] | None = None) -> int:
                                         use_seeking_alpha=False)
                     t0 = time.time()
                     try:
+                        # No CIK in pci's config means not an SEC registrant: never look the name up there.
                         report = build_report(query, report_period(token), settings=settings, sec=sec,
-                                              agent=agent).model_dump()
+                                              agent=agent, use_sec=bool(company["cik"])).model_dump()
+                        report["batch"] = {"max_tier": args.max_tier, "pulled": pulled}
                         path.write_text(json.dumps(report, indent=1, ensure_ascii=False))
                     except Exception as exc:  # one company's failure must not stop the batch
                         print(f"   {company['ticker']:6s} ERROR {exc}", flush=True)
                     if report is not None:
                         got = {s["agency"]: s["rating"] for s in report["ratings_summary"] if s.get("rating")}
-                        print(f"   {company['ticker']:6s} {got or run_state(report) or 'nothing found'} "
+                        nothing = "nothing found" if searched_official(report) else "nothing in SEC filings"
+                        print(f"   {company['ticker']:6s} {got or run_state(report) or nothing} "
                               f"({time.time() - t0:.0f}s)", flush=True)
             pci, ev = rows_for(company, report, pulled)
             pci_rows.append(pci)

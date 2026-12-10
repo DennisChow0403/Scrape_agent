@@ -174,6 +174,8 @@ class SecClient:
         is simply absent, and guessing from it is how SEM once resolved to Sempra and FAT to
         Fatpipe -- a real company's real data, just the wrong company's. So a query written
         like a ticker never falls back to names, and a name only matches whole leading words.
+        A one-word name must match exactly: "Siemens AG" is "siemens" once the suffix is
+        stripped, and the only SEC title starting with it is Siemens Energy, a different company.
         """
         q = query.strip()
         if q.isdigit():
@@ -196,7 +198,7 @@ class SecClient:
         if not target:
             return None
         exact = [r for r in rows if norm_name(r["title"]) == target]
-        leading = [r for r in rows if norm_name(r["title"]).startswith(target + " ")]
+        leading = [r for r in rows if norm_name(r["title"]).startswith(target + " ")] if " " in target else []
         pool = exact or leading
         if not pool:
             return None
