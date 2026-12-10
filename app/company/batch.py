@@ -122,15 +122,21 @@ def needs_rerun(report: dict, max_tier: int) -> bool:
 
 
 def run_state(report: dict) -> str | None:
-    """Why a report has no ratings, when the reason is the run rather than the company."""
-    if report["ratings"]:
+    """Why an agency is missing from a report, when the reason is the run rather than the company.
+
+    Checked whenever an agency is missing, not only when nothing was found: a run that found
+    S&P and then failed (or ran out of credits) before the agencies' sites were searched for
+    the others has not shown that Moody's and Fitch do not rate the company."""
+    found = {s["agency"] for s in report["ratings_summary"] if s.get("rating")}
+    if set(AGENCY_COLUMNS) <= found:
         return None
-    messages = " ".join(a.get("message") or "" for a in report["ladder"])
+    attempts = [a for a in report["ladder"] if a["section"] == "ratings"]
+    messages = " ".join(a.get("message") or "" for a in attempts)
     if "credit budget exhausted" in messages or "agent disabled" in messages or "FIRECRAWL_API_KEY" in messages:
         return "not run (no agent budget)"
     if "credit_limit_reached" in messages:
         return "inconclusive (agent hit its credit limit)"
-    if any(a["status"] == "failed" for a in report["ladder"]):
+    if any(a["status"] == "failed" for a in attempts):
         return "inconclusive (agent run failed)"
     return None
 
