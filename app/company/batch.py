@@ -41,6 +41,7 @@ import time
 from datetime import date
 from pathlib import Path
 
+from app.company import ratings
 from app.company.firecrawl_agent import FirecrawlAgent
 from app.company.ladder import Settings
 from app.company.report import build_report
@@ -51,7 +52,9 @@ PCI_FIELDS = ["ticker", "company_name", "sp_rating", "moodys_rating", "fitch_rat
               "as_of", "source"]
 AGENCY_COLUMNS = {"S&P": "sp_rating", "Moody's": "moodys_rating", "Fitch": "fitch_rating"}
 EVIDENCE_FIELDS = ["ticker", "company_name", "agency", "rating", "rating_class", "rated_entity", "outlook",
-                   "rating_date", "tier", "url", "evidence", "short_term_rating", "status", "other_records"]
+                   "rating_date", "tier", "url", "evidence", "short_term_rating", "status", "flags",
+                   "other_records", "dropped_records"]
+FRESH_AFTER = "2020-01-01"
 
 
 # ---------------------------------------------------------------------- pci layout
@@ -110,15 +113,30 @@ def searched_official(report: dict) -> bool:
     return any(a["section"] == "ratings" and a["tier"] >= 3 and a["status"] != "skipped" for a in report["ladder"])
 
 
-def needs_rerun(report: dict, max_tier: int) -> bool:
-    """A saved report is redone when its run did not finish, or when it stopped at a shallower
-    level than this run allows and an agency is still missing. Agent runs already made come
-    back from the agent cache, so a redo only pays for the new levels."""
+def needs_rerun(report: dict, max_tier: int, fresh_after: str | None = FRESH_AFTER,
+                drop_before: str | None = None) -> bool:
+    """A saved report is redone when its run did not finish, or when an agency is missing or
+    only provisional (an old, undated or converted rating) and the run was made under other
+    settings: a shallower --max-tier, another --fresh-after or --drop-before. Agent runs already
+    made come back from the agent cache, so a redo only pays for what is new."""
     if run_state(report) is not None:
         return True
-    done_tier = (report.get("batch") or {}).get("max_tier", 4)
-    found = {s["agency"] for s in report["ratings_summary"] if s.get("rating")}
-    return done_tier < max_tier and not set(AGENCY_COLUMNS) <= found
+    meta = report.get("batch") or {}
+    settled = {s["agency"] for s in report["ratings_summary"] if s.get("rating") and not s.get("provisional")}
+    if set(AGENCY_COLUMNS) <= settled:
+        return False
+    return (meta.get("max_tier", 4) < max_tier or meta.get("fresh_after") != fresh_after
+            or meta.get("drop_before") != drop_before)
+
+
+def reassess_saved(report: dict, fresh_after: str | None, drop_before: str | None) -> None:
+    """Re-read a saved report's records under today's rules (range wording, provisional
+    flags, drop floor); what the floor removes is listed in report["batch"]["dropped"]."""
+    kept, dropped, summary = ratings.reassess(report["ratings"], fresh_after, drop_before)
+    report["ratings"] = [r.model_dump() for r in kept]
+    report["ratings_summary"] = [s.model_dump() for s in summary]
+    report.setdefault("batch", {})["dropped"] = [f"{r.agency} {r.rating} ({r.date or 'undated'}, {r.url or 'no URL'})"
+                                                 for r in dropped]
 
 
 def run_state(report: dict) -> str | None:
@@ -141,7 +159,8 @@ def run_state(report: dict) -> str | None:
     return None
 
 
-def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, list[dict]]:
+def rows_for(company: dict, report: dict | None, pulled: str,
+             drop_before: str | None = None) -> tuple[dict, list[dict]]:
     pci = {f: "" for f in PCI_FIELDS}
     pci.update(ticker=company["ticker"], company_name=company["company_name"])
     evidence: list[dict] = []
@@ -151,21 +170,27 @@ def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, lis
                              "agency": agency, "status": "not run"})
         return pci, evidence
 
+    pulled = (report.get("batch") or {}).get("pulled") or pulled  # the run's own date, also on a rebuild
     summary = {s["agency"]: s for s in report["ratings_summary"]}
     state = run_state(report)
     official = searched_official(report)
+    dropped = (report.get("batch") or {}).get("dropped") or []
     sources = []
     for agency, column in AGENCY_COLUMNS.items():
         s = summary.get(agency) or {}
         others = [f"{r['rating']} ({r['rating_class']}, {r['entity_role']}"
                   f"{', weak: ' + '; '.join(r['weak_reasons']) if r['evidence_strength'] == 'weak' else ''})"
                   for r in report["ratings"] if r["agency"] == agency and r.get("url") != s.get("url")]
+        flags = "; ".join(s.get("provisional") or [])
         if s.get("rating"):
             pci[column] = s["rating"]
-            sources.append(f"{agency} {s['rating']} {s.get('date') or 'undated'} {s.get('url') or ''}".strip())
+            sources.append(f"{agency} {s['rating']} {s.get('date') or 'undated'} {s.get('url') or ''}".strip()
+                           + (f" [{flags}]" if flags else ""))
             status = "found"
         else:
             status = state or ("not found" if official else "not searched yet (SEC filings only; agency sites not run)")
+            if status == "not found" and any(d.startswith(agency + " ") for d in dropped):
+                status = f"only undated or pre-{(drop_before or '')[:4]} ratings found (dropped)"
         quote = next((r.get("evidence") for r in report["ratings"]
                       if r["agency"] == agency and r.get("url") == s.get("url") and r["rating"] == s.get("rating")), "")
         evidence.append({
@@ -174,7 +199,8 @@ def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, lis
             "rated_entity": s.get("rated_entity") or "", "outlook": s.get("outlook") or "",
             "rating_date": s.get("date") or "", "tier": s.get("tier") or "", "url": s.get("url") or "",
             "evidence": quote or "", "short_term_rating": s.get("short_term_rating") or "",
-            "status": status, "other_records": "; ".join(others)})
+            "status": status, "flags": flags, "other_records": "; ".join(others),
+            "dropped_records": "; ".join(d for d in dropped if d.startswith(agency + " "))})
     if sources:
         pci["as_of"] = pulled
         pci["source"] = ("Scrape_agent draft, pulled " + pulled + " from agency releases / SEC filings; "
@@ -184,7 +210,8 @@ def rows_for(company: dict, report: dict | None, pulled: str) -> tuple[dict, lis
         # Only after the agencies' own sites were searched: SEC filings alone cannot show a company unrated.
         pci["as_of"] = pulled
         pci["source"] = (f"Scrape_agent draft, pulled {pulled}: no rating of the parent found from "
-                         f"{', '.join(AGENCY_COLUMNS)} in SEC filings or on the agencies' sites; for review")
+                         f"{', '.join(AGENCY_COLUMNS)} in SEC filings or on the agencies' sites"
+                         + (f" dated {drop_before} or later" if drop_before else "") + "; for review")
     return pci, evidence
 
 
@@ -204,7 +231,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-credits-total", type=int, default=1000,
                     help="stop starting new companies once the account balance has dropped this much")
     ap.add_argument("--refresh", action="store_true", help="redo companies that already have a report")
+    ap.add_argument("--fresh-after", default=FRESH_AFTER,
+                    help="a rating undated or dated before this (YYYY-MM-DD) is kept and flagged, but the search "
+                         "goes on for a newer one ('' treats every date alike)")
+    ap.add_argument("--drop-before", default="",
+                    help="drop ratings undated or dated before this (YYYY-MM-DD), e.g. when building the "
+                         "benchmark with --offline; default keeps everything")
+    ap.add_argument("--offline", action="store_true",
+                    help="rebuild the CSVs from saved reports under the current rules; no agent runs, no credits")
     args = ap.parse_args(argv)
+    fresh_after, drop_before = args.fresh_after or None, args.drop_before or None
 
     root = Path(args.pci_root).expanduser().resolve()
     token = pci_period(args.period)
@@ -213,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out) / token
     pulled = date.today().isoformat()
     sec, agent = SecClient(), FirecrawlAgent()
-    start = agent.remaining_credits()
+    start = None if args.offline else agent.remaining_credits()
     stopped = False
     print(f"period {token} -> {report_period(token)}; balance {start if start is not None else 'unknown'}; "
           f"cap {args.max_credits_total}", flush=True)
@@ -230,10 +266,13 @@ def main(argv: list[str] | None = None) -> int:
         pci_rows, evidence_rows = [], []
         for company in companies:
             path = report_dir / f"{company['ticker']}.json"
-            report = json.loads(path.read_text()) if path.exists() and not args.refresh else None
-            if report is not None and needs_rerun(report, args.max_tier):
+            saved = json.loads(path.read_text()) if path.exists() and not args.refresh else None
+            if saved is not None:
+                reassess_saved(saved, fresh_after, drop_before)
+            report = saved
+            if saved is None or (not args.offline and needs_rerun(saved, args.max_tier, fresh_after, drop_before)):
                 report = None
-            if report is None and not stopped:
+            if report is None and not stopped and not args.offline:
                 now = agent.remaining_credits()
                 spent = (start - now) if start is not None and now is not None else 0
                 if spent >= args.max_credits_total:
@@ -244,13 +283,15 @@ def main(argv: list[str] | None = None) -> int:
                     settings = Settings(indicators=["revenue"], sections=("ratings",), max_tier=args.max_tier,
                                         per_call_credits=args.per_call_credits,
                                         max_credits=int(min(args.per_company_credits, args.max_credits_total - spent)),
-                                        use_seeking_alpha=False)
+                                        use_seeking_alpha=False, rating_fresh_after=fresh_after,
+                                        rating_drop_before=drop_before)
                     t0 = time.time()
                     try:
                         # No CIK in pci's config means not an SEC registrant: never look the name up there.
                         report = build_report(query, report_period(token), settings=settings, sec=sec,
                                               agent=agent, use_sec=bool(company["cik"])).model_dump()
-                        report["batch"] = {"max_tier": args.max_tier, "pulled": pulled}
+                        report["batch"] = {"max_tier": args.max_tier, "pulled": pulled,
+                                           "fresh_after": fresh_after, "drop_before": drop_before}
                         path.write_text(json.dumps(report, indent=1, ensure_ascii=False))
                     except Exception as exc:  # one company's failure must not stop the batch
                         print(f"   {company['ticker']:6s} ERROR {exc}", flush=True)
@@ -259,7 +300,9 @@ def main(argv: list[str] | None = None) -> int:
                         nothing = "nothing found" if searched_official(report) else "nothing in SEC filings"
                         print(f"   {company['ticker']:6s} {got or run_state(report) or nothing} "
                               f"({time.time() - t0:.0f}s)", flush=True)
-            pci, ev = rows_for(company, report, pulled)
+            if report is None:
+                report = saved  # not redone (cap, offline or error): keep what the earlier run found
+            pci, ev = rows_for(company, report, pulled, drop_before)
             pci_rows.append(pci)
             evidence_rows.extend(ev)
 
@@ -274,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         filled = sum(1 for r in pci_rows for c in AGENCY_COLUMNS.values() if r[c])
         print(f"   wrote {industry}_{token}.csv: {filled} of {3 * len(pci_rows)} agency cells filled", flush=True)
 
-    end = agent.remaining_credits()
+    end = None if args.offline else agent.remaining_credits()
     if start is not None and end is not None:
         print(f"\nbalance {start:.0f} -> {end:.0f} ({start - end:.0f} spent)")
     return 0

@@ -53,6 +53,10 @@ class RatingItem(BaseModel):
     evidence: str | None = None
     evidence_strength: str = Field("strong", description="strong | weak; weak records never count as coverage")
     weak_reasons: list[str] = Field(default_factory=list)
+    provisional: list[str] = Field(default_factory=list,
+                                   description="why the record fills a cell only when nothing better turns up: "
+                                               "undated, older than the freshness floor, or converted from the "
+                                               "company's range wording ('mid-A'). It never stops the ladder.")
     provenance: Provenance
 
 
@@ -71,6 +75,7 @@ class RatingSummary(BaseModel):
     short_term_date: str | None = None
     short_term_url: str | None = None
     short_term_tier: int | None = None
+    provisional: list[str] = Field(default_factory=list, description="the long-term record's provisional reasons")
 
 
 class MarketData(BaseModel):

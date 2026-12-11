@@ -42,6 +42,8 @@ class Settings:
     agencies: tuple[str, ...] = ("S&P", "Moody's", "Fitch")
     need_short_term: bool = False    # an agency counts as covered only with a short-term rating too
     use_seeking_alpha: bool = True   # level 4 tries Seeking Alpha (free) before the agent; needs RAPIDAPI_KEY
+    rating_fresh_after: str | None = None  # YYYY-MM-DD: an undated or older rating is kept but the search goes on
+    rating_drop_before: str | None = None  # YYYY-MM-DD: drop undated or older ratings outright
 
     def to_dict(self) -> dict:
         return {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.__dict__.items()}

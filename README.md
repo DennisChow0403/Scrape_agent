@@ -222,13 +222,33 @@ to review. It never writes into the pci repository.
     SEC filings alone cannot show that a company is unrated. The three S&P/LSEG
     risk columns stay blank; they come from Refinitiv.
   - `<industry>_<period>_evidence.csv` has one row per company and agency: rating
-    date, class, rated entity, URL, quote, short-term rating, other records, and
-    a status (`found`, `not found`, `not searched yet (SEC filings only ...)`,
-    `not run (no agent budget)`, `inconclusive (...)`).
+    date, class, rated entity, URL, quote, short-term rating, `flags`, other
+    records, dropped records, and a status (`found`, `not found`,
+    `only undated or pre-<year> ratings found (dropped)`,
+    `not searched yet (SEC filings only ...)`, `not run (no agent budget)`,
+    `inconclusive (...)`).
+- **Provisional ratings.** Two kinds of record fill a cell only when nothing
+  better turns up, and are named in `flags` and in the `source` text:
+  - a rating that is undated or dated before `--fresh-after` (default
+    `2020-01-01`; Snap-on's S&P A- is from 2009);
+  - a company's range wording converted to the notch it names. Low / mid / high
+    are the three notches of a letter grade: Caterpillar's "mid-A" at S&P is A,
+    its "high-A" is A+ at Fitch and A1 at Moody's. Caterpillar's own filings
+    confirm the reading (2025 bond prospectus: A2 positive / A / A+; April 2026:
+    "Moody's upgraded our debt rating to high-A"). "Single-A" names no notch and is
+    not converted.
+
+  Neither stops the ladder: it goes on to the agency's own site for its symbol or
+  a newer action, and a non-provisional record always wins.
+- **Dropping old ratings** is left to benchmark time: `--offline --drop-before
+  2020-01-01` rebuilds the drafts without undated or older ratings.
+- **`--offline`** rebuilds the CSVs from saved reports under the current rules,
+  with no agent runs and no credits. Each row keeps its run's own pull date.
 - **Resumable.** Each company's report is saved under `reports/<industry>/`. A
   rerun skips companies already done (`--refresh` redoes them), except reports
   whose run did not finish (no budget, agent failure or credit limit) and reports
-  from a shallower `--max-tier` that still miss an agency. A company that sits in
+  made under other settings (a shallower `--max-tier`, another `--fresh-after` or
+  `--drop-before`) whose agencies are not all settled by a non-provisional rating. A company that sits in
   two industries hits the agent cache the second time.
   `--max-credits-total` stops starting new companies once the account balance
   has dropped that much.

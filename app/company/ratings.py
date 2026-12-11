@@ -17,10 +17,20 @@ is what the company says about its own ratings:
 Each record says who is rated (`rated_entity`, `entity_role`) and what is rated
 (`rating_class`). Code then grades the evidence: a record is weak when its URL is a
 site homepage, when the quote does not contain the rating symbol, when a level-2
-record does not come from sec.gov, or when an agency's rating is sourced from a
-different agency's site. An agency counts as covered only by a strong, long-term
-(issuer or senior unsecured) rating of the parent company; weak records are kept in
-the output but never stop the ladder. Anything dated after the window is dropped.
+record does not come from sec.gov, when an agency's rating is sourced from a
+different agency's site, or when the label is not on the agency's scale.
+
+A company's range wording ("Fitch and Moody's maintain a 'high-A' debt rating, while
+S&P maintains a 'mid-A'") is converted to the notch it names: low / mid / high are the
+three notches of a letter grade, so mid-A is A (A2 at Moody's) and high-A is A+ (A1).
+Such a record is provisional, and so is one that is undated or older than
+`rating_fresh_after`: it fills a cell when nothing better turns up, but the ladder goes
+on looking for the agency's own symbol or a newer action, and a non-provisional record
+always wins. `rating_drop_before` drops undated and older records outright.
+
+An agency counts as covered only by a strong, non-provisional, long-term (issuer or
+senior unsecured) rating of the parent company; weak records are kept in the output
+but never stop the ladder. Anything dated after the window is dropped.
 """
 
 from __future__ import annotations
@@ -63,11 +73,11 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
     seen: set[tuple] = set()
 
     def long_covered() -> set[str]:
-        return {r.agency for r in items if counts(r)}
+        return {r.agency for r in items if counts(r) and not r.provisional}
 
     def covered() -> set[str]:
         long = long_covered()
-        return long & {r.agency for r in items if counts_short(r)} if need_short else long
+        return long & {r.agency for r in items if counts_short(r) and not r.provisional} if need_short else long
 
     ctx.record(SECTION, 1, "skipped", message="SEC publishes no ratings data; starting at level 2")
 
@@ -96,7 +106,9 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
             result.error,
             f"no short-term rating found for {', '.join(short_missing)}" if short_missing else None,
             f"{weak} weak record(s) kept but not counted" if weak else None,
-            f"dropped {dropped} (unknown agency, no rating, or dated after {window_end})" if dropped else None]))
+            f"dropped {dropped} (unknown agency, no rating, dated after {window_end}"
+            + (f", or undated / dated before {ctx.settings.rating_drop_before}" if ctx.settings.rating_drop_before else "")
+            + ")" if dropped else None]))
         ctx.record(SECTION, tier, status, found=newly, message=msg or None, result=result)
 
     level3_ran = False
@@ -155,14 +167,17 @@ def to_item(ctx: Context, tier: int, row: dict, window_end: date) -> RatingItem 
     when = parse_date(row.get("date"))
     if when is not None and when > window_end:
         return None
+    if too_old(when, ctx.settings.rating_drop_before):
+        return None
     rating_class = row.get("rating_class") if row.get("rating_class") in RATING_CLASSES else "other"
     if rating_class == "other":
         rating_class = classify(row.get("rating_type") or "")
+    rating, converted_from = convert_if_range(agency, rating, rating_class)
     role = row.get("entity_role") if row.get("entity_role") in ENTITY_ROLES else "unknown"
     entity = (row.get("rated_entity") or "").strip() or None
     url = (row.get("source_url") or "").strip() or None
     evidence = (row.get("evidence") or "").strip() or None
-    reasons = weak_reasons(tier, agency, rating, url, evidence)
+    reasons = weak_reasons(tier, agency, rating, url, evidence, rating_class, quoted=converted_from)
     return RatingItem(
         agency=agency, rating=rating, rating_class=rating_class, rating_type=row.get("rating_type"),
         rated_entity=entity, entity_role=role, is_parent=_is_parent(role, entity, ctx.company.name),
@@ -170,6 +185,7 @@ def to_item(ctx: Context, tier: int, row: dict, window_end: date) -> RatingItem 
         date=when.isoformat() if when else None,
         score=rating_scale.score(agency, rating) if rating_class != "short_term" else None,
         url=url, evidence=evidence, evidence_strength="weak" if reasons else "strong", weak_reasons=reasons,
+        provisional=provisional_reasons(when, converted_from, ctx.settings.rating_fresh_after),
         provenance=ctx.provenance(tier, "agent", url))
 
 
@@ -191,8 +207,54 @@ def classify(rating_type: str) -> str:
     return "other"
 
 
-def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence: str | None) -> list[str]:
+def too_old(when: date | None, floor_date: str | None) -> bool:
+    """With a floor set: is the rating undated, or dated before it?"""
+    floor = parse_date(floor_date) if floor_date else None
+    return floor is not None and (when is None or when < floor)
+
+
+_RANGE_RE = re.compile(r"^(low|mid|high)[\s-]*[\"'\u201c\u201d\u2018\u2019]?(AA|A|BBB|BB|B|CCC)"
+                       r"[\"'\u201c\u201d\u2018\u2019]?(?:\s+range)?$", re.I)
+_RANGE_SUFFIX = {"low": "-", "mid": "", "high": "+"}
+_MOODYS_GRADE = {"AA": "Aa", "A": "A", "BBB": "Baa", "BB": "Ba", "B": "B", "CCC": "Caa"}
+_MOODYS_NOTCH = {"low": "3", "mid": "2", "high": "1"}
+
+
+def convert_range(agency: str, label: str) -> str | None:
+    """'mid-A' -> A at S&P and Fitch, A2 at Moody's; None if the label is not range wording."""
+    m = _RANGE_RE.match(label.strip())
+    if not m or agency not in rating_scale.SCORED_AGENCIES:
+        return None
+    position, grade = m.group(1).lower(), m.group(2).upper()
+    if agency == "Moody's":
+        return _MOODYS_GRADE[grade] + _MOODYS_NOTCH[position]
+    return grade + _RANGE_SUFFIX[position]
+
+
+def convert_if_range(agency: str, rating: str, rating_class: str) -> tuple[str, str | None]:
+    """(rating to use, the original wording if it was converted)."""
+    if rating_class == "short_term" or rating_scale.score(agency, rating) is not None:
+        return rating, None
+    symbol = convert_range(agency, rating)
+    return (symbol, rating) if symbol else (rating, None)
+
+
+def provisional_reasons(when: date | None, converted_from: str | None, fresh_after: str | None) -> list[str]:
     reasons = []
+    if converted_from:
+        reasons.append(f"converted from the company's range wording '{converted_from}'")
+    if too_old(when, fresh_after):
+        reasons.append("undated" if when is None else f"dated {when.isoformat()}, before {fresh_after}")
+    return reasons
+
+
+def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence: str | None,
+                 rating_class: str | None = None, quoted: str | None = None) -> list[str]:
+    """`quoted` is the label the source printed when it differs from `rating` (range wording)."""
+    reasons = []
+    if agency in rating_scale.SCORED_AGENCIES and rating_class != "short_term" \
+            and rating_scale.score(agency, rating) is None:
+        reasons.append(NOT_ON_SCALE)
     parsed = urlparse(url or "")
     host = parsed.netloc.lower().removeprefix("www.")
     if not host:
@@ -205,13 +267,14 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
         if other != agency and any(host == d or host.endswith("." + d) for d in domains):
             reasons.append(f"{agency} rating sourced from a {other} site")
     # Case-sensitive on purpose: symbols are (Aaa vs AAA), and "A" must not match the word "a".
-    symbol = re.escape(rating)
+    symbol = re.escape(quoted or rating)
     if not evidence or not re.search(rf"(?<![A-Za-z0-9+\-]){symbol}(?![A-Za-z0-9+\-])", evidence):
         reasons.append(NO_SYMBOL)
     return reasons
 
 
 NO_SYMBOL = "evidence does not quote the rating symbol"
+NOT_ON_SCALE = "not a rating symbol on the agency's scale"
 # A borrowed quote must name the kind of rating it is used for, so an issue-level
 # "AA+ on the new notes" never stands in for an issuer rating.
 CLASS_WORDS = {
@@ -266,13 +329,43 @@ def counts_short(r: RatingItem) -> bool:
     return r.evidence_strength == "strong" and r.is_parent and r.rating_class == "short_term"
 
 
+def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None
+             ) -> tuple[list[RatingItem], list[RatingItem], list[RatingSummary]]:
+    """Apply today's record rules to records saved by an earlier run: (kept, dropped, summary).
+
+    Range wording is converted, grades and provisional reasons are recomputed, and what
+    `drop_before` rules out is set aside, so a saved report reads as a fresh run would,
+    without spending credits.
+    """
+    kept, dropped = [], []
+    for row in raw:
+        item = RatingItem.model_validate(row)
+        when = parse_date(item.date)
+        if too_old(when, drop_before):
+            dropped.append(item)
+            continue
+        converted_from = next((p.split("'")[1] for p in item.provisional if p.startswith("converted from")), None)
+        if converted_from is None:
+            item.rating, converted_from = convert_if_range(item.agency, item.rating, item.rating_class)
+            if converted_from and item.rating_class != "short_term":
+                item.score = rating_scale.score(item.agency, item.rating)
+        item.weak_reasons = weak_reasons(item.provenance.tier, item.agency, item.rating, item.url, item.evidence,
+                                         item.rating_class, quoted=converted_from)
+        item.evidence_strength = "weak" if item.weak_reasons else "strong"
+        item.provisional = provisional_reasons(when, converted_from, fresh_after)
+        kept.append(item)
+    return kept, dropped, summarize(kept)
+
+
 def summarize(items: list[RatingItem]) -> list[RatingSummary]:
     """Per agency: the latest strong long-term and short-term ratings of the parent.
 
-    For long-term, an issuer rating wins a tie with senior unsecured on the same date.
+    A non-provisional record beats a provisional one whatever their dates (the agency's own
+    symbol over a converted "mid-A", anything dated over an undated or old one). For
+    long-term, an issuer rating wins a tie with senior unsecured on the same date.
     """
     def latest(pool):
-        return sorted(pool, key=lambda r: (r.date or "", -COVERING_CLASSES.index(r.rating_class)
+        return sorted(pool, key=lambda r: (not r.provisional, r.date or "", -COVERING_CLASSES.index(r.rating_class)
                                            if r.rating_class in COVERING_CLASSES else 0, -r.provenance.tier),
                       reverse=True)
 
@@ -293,7 +386,8 @@ def summarize(items: list[RatingItem]) -> list[RatingSummary]:
             date=lt.date if lt else None, score=lt.score if lt else None,
             url=lt.url if lt else None, tier=lt.provenance.tier if lt else None,
             short_term_rating=st.rating if st else None, short_term_date=st.date if st else None,
-            short_term_url=st.url if st else None, short_term_tier=st.provenance.tier if st else None))
+            short_term_url=st.url if st else None, short_term_tier=st.provenance.tier if st else None,
+            provisional=list(lt.provisional) if lt else []))
     return out
 
 
