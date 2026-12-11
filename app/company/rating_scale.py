@@ -40,16 +40,77 @@ _SP_RE = re.compile(r"^(AAA|AA[+-]?|A[+-]?|BBB[+-]?|BB[+-]?|B[+-]?|CCC[+-]?|CC|C
 _MOODYS_RE = re.compile(r"^\(?P?\)?\s*(Aaa|Aa[1-3]|A[1-3]|Baa[1-3]|Ba[1-3]|B[1-3]|Caa[1-3]|Ca|C)(?=$|[\s(/*,;])")
 
 
-def normalize(agency: str, rating: str) -> str | None:
-    """The bare long-term symbol, e.g. 'A1' from '(P)A1 *-', or None if it is not one."""
+# National-scale ratings rank issuers within one country and are not on the global
+# scale: Ecopetrol's Fitch "AAA(col)" sits beside its global "BB". The marker is a
+# country suffix in brackets (Fitch), a lowercase country prefix (S&P "mxAAA") or a
+# dotted country suffix (Moody's "Aaa.mx"). Expected (EXP), provisional (P) and
+# structured-finance (sf) markers, and bracketed outlooks, are not countries.
+_NATIONAL_SUFFIX_RE = re.compile(r"\(\s*(?!(?:exp|sf|p|neg|pos|sta|dev)\s*\))[a-z]{2,4}\s*\)", re.I)
+_NATIONAL_PREFIX_RE = re.compile(r"^[a-z]{2}(?=[A-D])")
+_NATIONAL_DOT_RE = re.compile(r"\.[a-z]{2,3}\b")
+_NATIONAL_WORDS_RE = re.compile(r"\bnational(?:[\s-]+scale|\s+(?:long|short)[\s-]term)\b", re.I)
+
+
+def is_national(rating: str, rating_type: str | None = None) -> bool:
+    """True for a national-scale rating, by its symbol or by the source's name for it."""
     text = (rating or "").strip()
+    return bool(_NATIONAL_SUFFIX_RE.search(text) or _NATIONAL_PREFIX_RE.match(text)
+                or _NATIONAL_DOT_RE.search(text) or _NATIONAL_WORDS_RE.search(rating_type or ""))
+
+
+def normalize(agency: str, rating: str) -> str | None:
+    """The bare long-term symbol, e.g. 'A1' from '(P)A1 *-', or None if it is not one.
+
+    A national-scale rating is not one, and neither is an S&P or Fitch label in
+    lowercase: "bbb-" is a stand-alone credit profile or viability rating, not an
+    issuer rating.
+    """
+    text = (rating or "").strip()
+    if is_national(text):
+        return None
     if agency == "Moody's":
         m = _MOODYS_RE.match(text)
     elif agency in ("S&P", "Fitch"):
+        if not any(c.isupper() for c in text):
+            return None
         m = _SP_RE.match(text.upper())
     else:
         return None
     return m.group(1) if m else None
+
+
+# Short-term symbols come back in several spellings ("A1" or "A-1" at S&P, "P1" or
+# "Prime-1" at Moody's, "F-1" at Fitch); store each in the agency's own form.
+_SHORT_FORMS = {
+    "S&P": (re.compile(r"^A-?([123]\+?)(?=$|[\s(/*,;])"), r"A-\1"),
+    "Fitch": (re.compile(r"^F-?([123]\+?)(?=$|[\s(/*,;])"), r"F\1"),
+    "Moody's": (re.compile(r"^(?:P|Prime)[\s-]?([123])(?=$|[\s(/*,;])", re.I), r"P-\1"),
+}
+_NOT_PRIME_RE = re.compile(r"^(?:NP|Not[\s-]+Prime)(?=$|[\s(/*,;])", re.I)
+
+
+def normalize_short(agency: str, rating: str) -> str:
+    """A short-term symbol in the agency's own form: 'A1' -> 'A-1', 'Prime-2' -> 'P-2'."""
+    text = (rating or "").strip()
+    if agency == "Moody's" and _NOT_PRIME_RE.match(text):
+        return _NOT_PRIME_RE.sub("NP", text, count=1)
+    form = _SHORT_FORMS.get(agency)
+    return form[0].sub(form[1], text, count=1) if form else text
+
+
+def short_spellings(agency: str, rating: str) -> list[str]:
+    """Every way a source may print this short-term symbol, the stored form first."""
+    text = (rating or "").strip()
+    spellings = [text]
+    if agency == "S&P" and (m := re.match(r"^A-([123]\+?)$", text)):
+        spellings.append(f"A{m.group(1)}")
+    elif agency == "Fitch" and (m := re.match(r"^F([123]\+?)$", text)):
+        spellings.append(f"F-{m.group(1)}")
+    elif agency == "Moody's" and (m := re.match(r"^P-([123])$", text)):
+        spellings += [f"P{m.group(1)}", f"Prime-{m.group(1)}", f"Prime {m.group(1)}", f"Prime{m.group(1)}"]
+    elif agency == "Moody's" and text == "NP":
+        spellings += ["Not Prime", "Not-Prime"]
+    return spellings
 
 
 def score(agency: str, rating: str) -> float | None:

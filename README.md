@@ -119,7 +119,12 @@ from its own 10-Q):
   S&P equivalent. If the pci-2026 scale changes, change the copy.
 - `evidence_strength` is graded by code. A record is `weak` when the URL is a
   site homepage, the quote does not contain the rating symbol, a level-2 record
-  is not from sec.gov, or an agency's rating comes from another agency's site.
+  is not from sec.gov, an agency's rating comes from another agency's site, or
+  the long-term label is not on the agency's global scale. That last one covers
+  national-scale ratings (Fitch `AAA(col)`, S&P `mxAAA`, Moody's `Aaa.mx`, or a
+  rating the source calls "national scale"), lowercase stand-alone assessments
+  (S&P / Fitch `bbb-`) and labels such as Moody's `B1-PD`. A national-scale
+  short-term rating (`F1+(col)`) is weak too.
   A record whose only flaw is the missing symbol may borrow the quote of a
   sibling record from the same agency, if that sibling rates the parent and its
   quote names the rating kind (S&P's "Issuer Credit Rating AA+/Stable/A-1+" is
@@ -139,7 +144,9 @@ from its own 10-Q):
 - `ratings_summary` has one line per agency: the latest strong long-term rating
   of the parent (`rating`, `score`; an issuer rating wins a tie with senior
   unsecured) and the latest strong short-term one (`short_term_rating`). Either
-  side is empty when it was not found.
+  side is empty when it was not found. Short-term symbols are stored in the
+  agency's own form whatever the source printed: `A-1` (not `A1`), `P-1` (not
+  `P1` or `Prime-1`), `F1` (not `F-1`).
 
 **Provenance.** Every value, news item and rating carries `provenance.tier`,
 `tier_name`, `method` and `source_url`. The `ladder` list in the report shows
@@ -230,7 +237,15 @@ to review. It never writes into the pci repository.
 - **Provisional ratings.** Two kinds of record fill a cell only when nothing
   better turns up, and are named in `flags` and in the `source` text:
   - a rating that is undated or dated before `--fresh-after` (default
-    `2020-01-01`; Snap-on's S&P A- is from 2009);
+    `2020-01-01`; Snap-on's S&P A- is from 2009). A date counts only if the
+    source shows it: agency sites and SEC documents date what they say, but on
+    a company IR page, in news or on an aggregator the quote or the URL must show
+    the date (day, or month and year). Otherwise the record is undated, and
+    `flags` keeps the date the agent gave. IR ratings tables often carry no date:
+    Associated Banc-Corp's page has none, and the agent filled in the day it ran;
+    bp's table has none, and the agent took 30 Sep 2026 from the bond list below
+    it. The agent is asked to copy the table's agency header and any "as of" line
+    into the quote, so a page that does date its table keeps that date;
   - a company's range wording converted to the notch it names. Low / mid / high
     are the three notches of a letter grade: Caterpillar's "mid-A" at S&P is A,
     its "high-A" is A+ at Fitch and A1 at Moody's. Caterpillar's own filings

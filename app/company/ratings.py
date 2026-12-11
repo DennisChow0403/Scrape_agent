@@ -31,10 +31,17 @@ always wins. `rating_drop_before` drops undated and older records outright.
 An agency counts as covered only by a strong, non-provisional, long-term (issuer or
 senior unsecured) rating of the parent company; weak records are kept in the output
 but never stop the ladder. Anything dated after the window is dropped.
+
+A date counts only if the source shows it. Agency sites and SEC documents date what
+they say; anywhere else (a company IR page, news, an aggregator) the quote or the URL
+must show the date, or the record is undated: IR ratings tables often carry no date,
+and the agent then fills in the day it ran or a quarter end from elsewhere on the page.
+Short-term symbols are stored in the agency's own form ("A-1", "P-1", "F1").
 """
 
 from __future__ import annotations
 
+import calendar
 import re
 from datetime import date, timedelta
 from urllib.parse import urlparse
@@ -167,17 +174,21 @@ def to_item(ctx: Context, tier: int, row: dict, window_end: date) -> RatingItem 
     when = parse_date(row.get("date"))
     if when is not None and when > window_end:
         return None
+    url = (row.get("source_url") or "").strip() or None
+    evidence = (row.get("evidence") or "").strip() or None
+    when, unshown = check_date(when, url, evidence)
     if too_old(when, ctx.settings.rating_drop_before):
         return None
     rating_class = row.get("rating_class") if row.get("rating_class") in RATING_CLASSES else "other"
     if rating_class == "other":
         rating_class = classify(row.get("rating_type") or "")
     rating, converted_from = convert_if_range(agency, rating, rating_class)
+    if rating_class == "short_term":
+        rating = rating_scale.normalize_short(agency, rating)
     role = row.get("entity_role") if row.get("entity_role") in ENTITY_ROLES else "unknown"
     entity = (row.get("rated_entity") or "").strip() or None
-    url = (row.get("source_url") or "").strip() or None
-    evidence = (row.get("evidence") or "").strip() or None
-    reasons = weak_reasons(tier, agency, rating, url, evidence, rating_class, quoted=converted_from)
+    reasons = weak_reasons(tier, agency, rating, url, evidence, rating_class, quoted=converted_from,
+                           rating_type=row.get("rating_type"))
     return RatingItem(
         agency=agency, rating=rating, rating_class=rating_class, rating_type=row.get("rating_type"),
         rated_entity=entity, entity_role=role, is_parent=_is_parent(role, entity, ctx.company.name),
@@ -185,7 +196,7 @@ def to_item(ctx: Context, tier: int, row: dict, window_end: date) -> RatingItem 
         date=when.isoformat() if when else None,
         score=rating_scale.score(agency, rating) if rating_class != "short_term" else None,
         url=url, evidence=evidence, evidence_strength="weak" if reasons else "strong", weak_reasons=reasons,
-        provisional=provisional_reasons(when, converted_from, ctx.settings.rating_fresh_after),
+        provisional=provisional_reasons(when, converted_from, ctx.settings.rating_fresh_after, unshown),
         provenance=ctx.provenance(tier, "agent", url))
 
 
@@ -239,20 +250,95 @@ def convert_if_range(agency: str, rating: str, rating_class: str) -> tuple[str, 
     return (symbol, rating) if symbol else (rating, None)
 
 
-def provisional_reasons(when: date | None, converted_from: str | None, fresh_after: str | None) -> list[str]:
+def provisional_reasons(when: date | None, converted_from: str | None, fresh_after: str | None,
+                        unshown: str | None = None) -> list[str]:
     reasons = []
     if converted_from:
         reasons.append(f"converted from the company's range wording '{converted_from}'")
     if too_old(when, fresh_after):
-        reasons.append("undated" if when is None else f"dated {when.isoformat()}, before {fresh_after}")
+        if when is not None:
+            reasons.append(f"dated {when.isoformat()}, before {fresh_after}")
+        elif unshown:
+            reasons.append(f"undated: the source shows no date (the agent gave {unshown})")
+        else:
+            reasons.append("undated")
     return reasons
 
 
+# ---------------------------------------------------------------------- is the date on the page?
+
+_MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
+_MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
+_MONTHS["sept"] = 9
+_NUM_DATE_RE = re.compile(r"(?<!\d)(\d{1,4})[-/._](\d{1,2})[-/._](\d{1,4})(?!\d)")
+_COMPACT_DATE_RE = re.compile(r"(?<!\d)((?:19|20)\d\d)(\d\d)(\d\d)(?!\d)")
+_DAY_MONTH_YEAR_RE = re.compile(r"(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s.\-]+([A-Za-z]{3,9})\.?,?[\s.\-]+(\d{4})(?!\d)")
+_MONTH_DAY_YEAR_RE = re.compile(r"\b([A-Za-z]{3,9})\.?[\s\-]+(\d{1,2})(?:st|nd|rd|th)?,?[\s\-]+(\d{4})(?!\d)")
+_MONTH_YEAR_RE = re.compile(r"\b([A-Za-z]{3,9})\.?,?[\s\-]+(\d{4})(?!\d)")
+
+
+def dates_in(text: str | None) -> set[tuple[int, int, int | None]]:
+    """(year, month, day) of every date written in the text; day is None for 'September 2026'."""
+    found: set[tuple[int, int, int | None]] = set()
+
+    def add(y, m, d=None):
+        y, m, d = int(y), int(m), (int(d) if d is not None else None)
+        if 1900 <= y <= 2100 and 1 <= m <= 12 and (d is None or 1 <= d <= 31):
+            found.add((y, m, d))
+
+    text = text or ""
+    for a, b, c in _NUM_DATE_RE.findall(text):
+        if len(a) == 4:
+            add(a, b, c)
+        elif len(c) == 4:  # 09-25-2026 (US) or 24-11-2026 (day first): either reading
+            add(c, a, b)
+            add(c, b, a)
+    for y, m, d in _COMPACT_DATE_RE.findall(text):
+        add(y, m, d)
+    for d, mon, y in _DAY_MONTH_YEAR_RE.findall(text):
+        if mon.lower() in _MONTHS:
+            add(y, _MONTHS[mon.lower()], d)
+    for mon, d, y in _MONTH_DAY_YEAR_RE.findall(text):
+        if mon.lower() in _MONTHS:
+            add(y, _MONTHS[mon.lower()], d)
+    for mon, y in _MONTH_YEAR_RE.findall(text):
+        if mon.lower() in _MONTHS:
+            add(y, _MONTHS[mon.lower()])
+    return found
+
+
+def official_source(url: str | None) -> bool:
+    """A rating agency's own site or an SEC document: the page itself dates what it says."""
+    host = urlparse(url or "").netloc.lower().removeprefix("www.")
+    if host == "sec.gov" or host.endswith(".sec.gov"):
+        return True
+    return any(host == d or host.endswith("." + d) for domains in AGENCY_DOMAINS.values() for d in domains)
+
+
+def check_date(when: date | None, url: str | None, evidence: str | None) -> tuple[date | None, str | None]:
+    """(date to keep, date the agent gave but the source does not show).
+
+    A company IR page often lists ratings with no date, and the agent then fills in
+    one anyway: the day it ran, or a quarter end from elsewhere on the page. Outside
+    agency sites and SEC documents, a date counts only if the quote or the URL shows
+    it (the day, or at least its month and year); otherwise the record is undated.
+    """
+    if when is None or official_source(url):
+        return when, None
+    shown = dates_in(evidence) | dates_in(url)
+    if (when.year, when.month, when.day) in shown or (when.year, when.month, None) in shown:
+        return when, None
+    return None, when.isoformat()
+
+
 def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence: str | None,
-                 rating_class: str | None = None, quoted: str | None = None) -> list[str]:
+                 rating_class: str | None = None, quoted: str | None = None,
+                 rating_type: str | None = None) -> list[str]:
     """`quoted` is the label the source printed when it differs from `rating` (range wording)."""
     reasons = []
-    if agency in rating_scale.SCORED_AGENCIES and rating_class != "short_term" \
+    if rating_scale.is_national(rating, rating_type):
+        reasons.append(NATIONAL)
+    elif agency in rating_scale.SCORED_AGENCIES and rating_class != "short_term" \
             and rating_scale.score(agency, rating) is None:
         reasons.append(NOT_ON_SCALE)
     parsed = urlparse(url or "")
@@ -267,14 +353,18 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
         if other != agency and any(host == d or host.endswith("." + d) for d in domains):
             reasons.append(f"{agency} rating sourced from a {other} site")
     # Case-sensitive on purpose: symbols are (Aaa vs AAA), and "A" must not match the word "a".
-    symbol = re.escape(quoted or rating)
-    if not evidence or not re.search(rf"(?<![A-Za-z0-9+\-]){symbol}(?![A-Za-z0-9+\-])", evidence):
+    # A short-term symbol stored as "A-1" may be printed "A1" ("P-1" as "Prime-1").
+    printed = [quoted] if quoted else (rating_scale.short_spellings(agency, rating)
+                                       if rating_class == "short_term" else [rating])
+    symbol = "|".join(re.escape(p) for p in printed)
+    if not evidence or not re.search(rf"(?<![A-Za-z0-9+\-])(?:{symbol})(?![A-Za-z0-9+\-])", evidence):
         reasons.append(NO_SYMBOL)
     return reasons
 
 
 NO_SYMBOL = "evidence does not quote the rating symbol"
 NOT_ON_SCALE = "not a rating symbol on the agency's scale"
+NATIONAL = "national-scale rating, not the agency's global scale"
 # A borrowed quote must name the kind of rating it is used for, so an issue-level
 # "AA+ on the new notes" never stands in for an issuer rating.
 CLASS_WORDS = {
@@ -340,19 +430,24 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None
     kept, dropped = [], []
     for row in raw:
         item = RatingItem.model_validate(row)
-        when = parse_date(item.date)
+        when, unshown = check_date(parse_date(item.date), item.url, item.evidence)
+        if unshown is None:  # an earlier run may already have set the agent's date aside
+            unshown = next((m.group(1) for p in item.provisional
+                            if (m := re.search(r"the agent gave (\d{4}-\d\d-\d\d)", p))), None)
+        item.date = when.isoformat() if when else None
         if too_old(when, drop_before):
             dropped.append(item)
             continue
         converted_from = next((p.split("'")[1] for p in item.provisional if p.startswith("converted from")), None)
         if converted_from is None:
             item.rating, converted_from = convert_if_range(item.agency, item.rating, item.rating_class)
-            if converted_from and item.rating_class != "short_term":
-                item.score = rating_scale.score(item.agency, item.rating)
+        if item.rating_class == "short_term":
+            item.rating = rating_scale.normalize_short(item.agency, item.rating)
+        item.score = rating_scale.score(item.agency, item.rating) if item.rating_class != "short_term" else None
         item.weak_reasons = weak_reasons(item.provenance.tier, item.agency, item.rating, item.url, item.evidence,
-                                         item.rating_class, quoted=converted_from)
+                                         item.rating_class, quoted=converted_from, rating_type=item.rating_type)
         item.evidence_strength = "weak" if item.weak_reasons else "strong"
-        item.provisional = provisional_reasons(when, converted_from, fresh_after)
+        item.provisional = provisional_reasons(when, converted_from, fresh_after, unshown)
         kept.append(item)
     return kept, dropped, summarize(kept)
 
@@ -432,9 +527,9 @@ SCHEMA = {
                                                    "or finance subsidiary; debt_issue = one specific bond or note"},
                     "outlook": {"type": "string", "description": "stable / positive / negative / developing / on watch; empty if not stated"},
                     "action": {"type": "string", "enum": ACTIONS},
-                    "date": {"type": "string", "description": "YYYY-MM-DD of the rating action, or of the document stating the rating"},
+                    "date": {"type": "string", "description": "YYYY-MM-DD of the rating action, or the date the page itself gives for the rating (an 'as of' line); empty if the page shows none. Never the day you read the page, and never a date from another part of the page"},
                     "source_url": {"type": "string", "description": "the specific page that shows the rating, not a site homepage"},
-                    "evidence": {"type": "string", "description": "one sentence or table row copied verbatim from that page, containing the rating symbol"},
+                    "evidence": {"type": "string", "description": "one sentence or table row copied verbatim from that page, containing the rating symbol; for a table row, also the column header naming the agency and any 'as of' date the page gives for the table"},
                 },
                 "required": ["agency", "rating", "rating_class", "rated_entity", "entity_role", "source_url", "evidence"],
             },
@@ -442,6 +537,17 @@ SCHEMA = {
     },
     "required": ["ratings"],
 }
+
+
+# A table row alone ("| Baa3 | BBB- |") does not say which column is which agency, and an
+# IR page's ratings table often carries no date at all; check_date() treats a date the
+# quote does not show as no date.
+EVIDENCE_RULE = (
+    "For every rating give the URL of the specific page that shows it (not a homepage) and copy one sentence "
+    "or table row from that page verbatim as evidence; the evidence must contain the rating symbol. When the "
+    "rating sits in a table, put the column header naming the agency and any 'as of' date the page gives for "
+    "the table into the evidence too, joined with ' ... '. Give a date only if the page shows one for the "
+    "rating; never use today's date or a date taken from another part of the page.")
 
 
 def _prompt(ctx: Context, tier: int, agencies: list[str], window_end, urls: list[str] | None) -> str:
@@ -462,8 +568,7 @@ def _prompt(ctx: Context, tier: int, agencies: list[str], window_end, urls: list
         "The long-term issuer (or senior unsecured) rating of the listed parent company matters most. Also report "
         "short-term ratings and ratings of major subsidiaries if the source states them, with rated_entity and "
         "entity_role filled in so they can be told apart.",
-        "For every rating give the URL of the specific page that shows it (not a homepage) and copy one sentence "
-        "or table row from that page verbatim as evidence; the evidence must contain the rating symbol.",
+        EVIDENCE_RULE,
         scope,
         "Do not report a rating dated after the window. If an agency does not rate the company, leave it out.",
     ]
@@ -492,8 +597,7 @@ def _retry_prompt(ctx: Context, missing: list[str], found: set[str], window_end)
         *wants,
         f"Period of interest: {ctx.period_line()}.",
         "Report only ratings of the listed parent company, with rated_entity and entity_role filled in. "
-        "For every rating give the URL of the specific page that shows it (not a homepage) and copy one sentence "
-        "or table row from that page verbatim as evidence; the evidence must contain the rating symbol.",
+        + EVIDENCE_RULE,
         "If the agency's site shows it does not rate the company, or you cannot find a rating there, leave that "
         "agency out. Do not report ratings of subsidiaries, securitization trusts or individual bond issues.",
     ])
