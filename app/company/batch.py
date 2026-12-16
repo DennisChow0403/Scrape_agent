@@ -133,7 +133,8 @@ def needs_rerun(report: dict, max_tier: int, fresh_after: str | None = FRESH_AFT
 def reassess_saved(report: dict, fresh_after: str | None, drop_before: str | None) -> None:
     """Re-read a saved report's records under today's rules (range wording, provisional
     flags, drop floor); what the floor removes is listed in report["batch"]["dropped"]."""
-    kept, dropped, summary = ratings.reassess(report["ratings"], fresh_after, drop_before)
+    kept, dropped, summary = ratings.reassess(report["ratings"], fresh_after, drop_before,
+                                              (report.get("company") or {}).get("name"))
     report["ratings"] = [r.model_dump() for r in kept]
     report["ratings_summary"] = [s.model_dump() for s in summary]
     report.setdefault("batch", {})["dropped"] = [f"{r.agency} {r.rating} ({r.date or 'undated'}, {r.url or 'no URL'})"
@@ -182,7 +183,7 @@ def rows_for(company: dict, report: dict | None, pulled: str,
         others = [f"{r['rating']} ({r['rating_class']}, {r['entity_role']}"
                   f"{', weak: ' + '; '.join(r['weak_reasons']) if r['evidence_strength'] == 'weak' else ''})"
                   for r in report["ratings"] if r["agency"] == agency and r.get("url") != s.get("url")]
-        flags = "; ".join(s.get("provisional") or [])
+        flags = "; ".join(list(s.get("provisional") or []) + list(s.get("notes") or []))
         if s.get("rating"):
             pci[column] = s["rating"]
             sources.append(f"{agency} {s['rating']} {s.get('date') or 'undated'} {s.get('url') or ''}".strip()

@@ -79,8 +79,11 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
     items: list[RatingItem] = []
     seen: set[tuple] = set()
 
+    name = ctx.company.name
+
     def long_covered() -> set[str]:
-        return {r.agency for r in items if counts(r) and not r.provisional}
+        return {r.agency for r in items
+                if (counts(r) or own_note(r, name) or debt_issuer(r, name)) and not r.provisional}
 
     def covered() -> set[str]:
         long = long_covered()
@@ -161,7 +164,7 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
         absorb(tier, result)
 
     items.sort(key=lambda r: (AGENCIES.index(r.agency), not r.is_parent, r.rating_class, r.date or "", r.provenance.tier))
-    return items, summarize(items)
+    return items, summarize(items, ctx.company.name)
 
 
 # ---------------------------------------------------------------------- checking one record
@@ -188,10 +191,10 @@ def to_item(ctx: Context, tier: int, row: dict, window_end: date) -> RatingItem 
     role = row.get("entity_role") if row.get("entity_role") in ENTITY_ROLES else "unknown"
     entity = (row.get("rated_entity") or "").strip() or None
     reasons = weak_reasons(tier, agency, rating, url, evidence, rating_class, quoted=converted_from,
-                           rating_type=row.get("rating_type"))
+                           rating_type=row.get("rating_type"), rated_entity=entity)
     return RatingItem(
         agency=agency, rating=rating, rating_class=rating_class, rating_type=row.get("rating_type"),
-        rated_entity=entity, entity_role=role, is_parent=_is_parent(role, entity, ctx.company.name),
+        rated_entity=entity, entity_role=role, is_parent=_is_parent(role, entity, ctx.company.name, rating_class),
         outlook=row.get("outlook") or None, action=row.get("action") if row.get("action") in ACTIONS else None,
         date=when.isoformat() if when else None,
         score=rating_scale.score(agency, rating) if rating_class != "short_term" else None,
@@ -333,7 +336,7 @@ def check_date(when: date | None, url: str | None, evidence: str | None) -> tupl
 
 def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence: str | None,
                  rating_class: str | None = None, quoted: str | None = None,
-                 rating_type: str | None = None) -> list[str]:
+                 rating_type: str | None = None, rated_entity: str | None = None) -> list[str]:
     """`quoted` is the label the source printed when it differs from `rating` (range wording)."""
     reasons = []
     if rating_scale.is_national(rating, rating_type):
@@ -344,6 +347,8 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
         reasons.append(NOT_ON_SCALE)
     if says_withdrawn(evidence):
         reasons.append(WITHDRAWN)
+    if (bank := bank_table_reason(rating, evidence, rated_entity)) is not None:
+        reasons.append(bank)
     parsed = urlparse(url or "")
     host = parsed.netloc.lower().removeprefix("www.")
     if not host:
@@ -399,6 +404,37 @@ def says_withdrawn(evidence: str | None) -> bool:
     return False
 
 
+# Moody's bank tables (its US banking outlooks) list each group under the holding company's
+# name, but most columns rate the bank: only "Hold Co Sr Rating" rates the holding company.
+_HOLDCO_COL_RE = re.compile(r"\bhold(?:ing)?\s*co\b", re.I)
+_HOLDCO_NAME_RE = re.compile(r"\b(?:banc\w*|bankshares|financial|holdings?|corp(?:oration)?|inc(?:orporated)?|"
+                             r"group|company|co)\b", re.I)
+
+
+def bank_table_reason(rating: str, evidence: str | None, rated_entity: str | None) -> str | None:
+    """A holding company's rating read off the bank's column of a Moody's bank table.
+
+    Commerce Bancshares' row reads "a2 | a2 | Aa3 | P-1 | A3 | A1(cr) | P-1(cr) | - | STA":
+    the A3 is Commerce Bank's issuer rating, and the holding-company column is empty. A
+    bank with no holding company (Bank OZK) has no holding-company name and is left alone.
+    """
+    if not evidence or not rated_entity or not _HOLDCO_NAME_RE.search(rated_entity):
+        return None
+    segments = [seg for seg in re.split(r"\s+\.\.\.\s+|\n", evidence) if "|" in seg]
+    header = next((seg for seg in segments if _HOLDCO_COL_RE.search(seg)), None)
+    if header is None:
+        return None
+    columns = [c.strip() for c in header.split("|")]
+    at = next(i for i, c in enumerate(columns) if _HOLDCO_COL_RE.search(c))
+    for row in segments:
+        cells = [c.strip() for c in row.split("|")]
+        if row is header or len(cells) != len(columns) or rating not in cells:
+            continue
+        if cells[at] != rating:
+            return f"a bank's rating in a Moody's bank table; the holding-company column shows '{cells[at]}'"
+    return None
+
+
 # A borrowed quote must name the kind of rating it is used for, so an issue-level
 # "AA+ on the new notes" never stands in for an issuer rating.
 CLASS_WORDS = {
@@ -435,12 +471,88 @@ def borrow_evidence(batch: list[RatingItem]) -> None:
                 break
 
 
-def _is_parent(role: str, entity: str | None, company_name: str) -> bool:
+def _same_company(entity: str | None, company_name: str | None) -> bool:
+    return bool(entity and company_name) and \
+        norm_name(_STATE_SUFFIX.sub("", entity)) == norm_name(_STATE_SUFFIX.sub("", company_name))
+
+
+def _is_parent(role: str, entity: str | None, company_name: str, rating_class: str | None = None) -> bool:
     if role == "parent":
         return True
-    if role != "unknown" or not entity:
+    return role == "unknown" and _same_company(entity, company_name)
+
+
+def own_note(r: RatingItem, company_name: str | None) -> bool:
+    """A strong rating of a senior unsecured note the company itself issued.
+
+    It is the company's senior unsecured rating, whatever note it is printed for: AutoZone's
+    bond prospectus reads "Ratings (Moody's / S&P / Fitch): Baa1 / BBB / BBB". It stands in
+    only when no issuer or senior unsecured rating of the company is found, since an
+    agency may notch a note below the issuer (Fitch: Corebridge IDR A-, notes BBB+).
+
+    Only notes and bonds: a rating of a credit facility or loan ("assigned a Baa3 rating ...
+    to the facility") is left out, since a loan is often secured and rated above the notes.
+    """
+    return (r.evidence_strength == "strong" and not r.is_parent and r.entity_role == "debt_issue"
+            and r.rating_class == "senior_unsecured" and _same_company(r.rated_entity, company_name)
+            and not (_LOAN_RE.search(r.evidence or "") and not _NOTE_RE.search(r.evidence or "")))
+
+
+_LOAN_RE = re.compile(r"\bfacilit(?:y|ies)\b|\bloans?\b|\brevolv", re.I)
+_NOTE_RE = re.compile(r"\bnotes?\b|\bbonds?\b|\bdebentures?\b|\bprospectus\b", re.I)
+SPECULATIVE_NOTE = ("rating of the company's notes, below investment grade: it may sit a notch or two "
+                    "under the issuer rating")
+
+
+# A subsidiary that issues the group's debt: an operating company named for the group
+# (Enterprise Products Operating LLC issues all of Enterprise Products Partners' debt), the
+# issuer of notes the quote calls the company's own ("Moody's assigns Baa2 rating to HCA's
+# proposed notes", issued by HCA Inc.), or one whose debt the quote says the company
+# guarantees. A name alone ("... Finance", "... Capital") is not enough: Rolls-Royce &
+# Partners Finance is an engine-leasing joint venture, and captive finance arms are rated
+# on their own. Regulated operating subsidiaries (banks, insurers, utilities) never stand in
+# for the holding company.
+_REGULATED_RE = re.compile(r"\bbank\b|\bbanco\b|\bN\.\s?A\.|national association|savings|trust company|"
+                           r"insurance|assurance|\blife\b|reinsurance|casualty|indemnity|electric|\bpower\b|"
+                           r"\bgas\b|\blight\b|edison|utilit|\bwater\b", re.I)
+_OPERATING_RE = re.compile(r"\boperating\b|\bopco\b", re.I)
+_POSSESSIVE_RE = re.compile(r"((?:[A-Z][\w&.\-]*\s+){0,5}[A-Z][\w&.\-]*)['\u2019]s\b")
+_GENERIC_LEAD = {"first", "american", "united", "national", "general", "international", "global", "new"}
+
+
+def _lead_word(name: str) -> str | None:
+    words = norm_name(_STATE_SUFFIX.sub("", name)).split()
+    return next((w for w in words if len(w) >= 3 and w not in _GENERIC_LEAD), None)
+
+
+def debt_issuer(r: RatingItem, company_name: str | None) -> bool:
+    """A strong long-term rating of the company's debt-issuing subsidiary, which stands in
+    for the company when no rating of the company itself is found. Short-term ratings of
+    subsidiaries never stand in."""
+    if not company_name or r.is_parent or r.evidence_strength != "strong" or not r.rated_entity \
+            or _same_company(r.rated_entity, company_name) or r.rating_class not in COVERING_CLASSES:
         return False
-    return norm_name(_STATE_SUFFIX.sub("", entity)) == norm_name(_STATE_SUFFIX.sub("", company_name))
+    if r.entity_role not in ("subsidiary", "debt_issue") or _REGULATED_RE.search(r.rated_entity):
+        return False
+    lead = _lead_word(company_name)
+    if lead is None or lead not in norm_name(r.rated_entity).split():
+        return False
+    if _OPERATING_RE.search(r.rated_entity):
+        return True
+    evidence = r.evidence or ""
+    if re.search(rf"guarantee\w*\s+(?:\w+\s+){{0,6}}?by\s+(?:\w+\s+){{0,3}}?{re.escape(lead)}\b", evidence, re.I):
+        return True
+    if r.entity_role != "debt_issue" or r.rating_class != "senior_unsecured":
+        return False
+    # "HCA's proposed notes": the possessive names the company, not the subsidiary
+    # ("Vista Energy Argentina S.A.U.'s bonds" names the subsidiary itself).
+    company = set(norm_name(_STATE_SUFFIX.sub("", company_name)).split())
+    own = {w for w in norm_name(r.rated_entity).split() if len(w) >= 2} - company
+    for phrase in _POSSESSIVE_RE.findall(evidence):
+        words = set(norm_name(phrase).split())
+        if lead in words and not words & own:
+            return True
+    return False
 
 
 def counts(r: RatingItem) -> bool:
@@ -453,7 +565,7 @@ def counts_short(r: RatingItem) -> bool:
     return r.evidence_strength == "strong" and r.is_parent and r.rating_class == "short_term"
 
 
-def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None
+def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, company_name: str | None = None
              ) -> tuple[list[RatingItem], list[RatingItem], list[RatingSummary]]:
     """Apply today's record rules to records saved by an earlier run: (kept, dropped, summary).
 
@@ -479,14 +591,15 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None
             item.rating = rating_scale.normalize_short(item.agency, item.rating)
         item.score = rating_scale.score(item.agency, item.rating) if item.rating_class != "short_term" else None
         item.weak_reasons = weak_reasons(item.provenance.tier, item.agency, item.rating, item.url, item.evidence,
-                                         item.rating_class, quoted=converted_from, rating_type=item.rating_type)
+                                         item.rating_class, quoted=converted_from, rating_type=item.rating_type,
+                                         rated_entity=item.rated_entity)
         item.evidence_strength = "weak" if item.weak_reasons else "strong"
         item.provisional = provisional_reasons(when, converted_from, fresh_after, unshown)
         kept.append(item)
-    return kept, dropped, summarize(kept)
+    return kept, dropped, summarize(kept, company_name)
 
 
-def summarize(items: list[RatingItem]) -> list[RatingSummary]:
+def summarize(items: list[RatingItem], company_name: str | None = None) -> list[RatingSummary]:
     """Per agency: the latest strong long-term and short-term ratings of the parent.
 
     A non-provisional record beats a provisional one whatever their dates (the agency's own
@@ -496,6 +609,10 @@ def summarize(items: list[RatingItem]) -> list[RatingSummary]:
     When the agency withdrew the parent's rating, a record dated on or before the withdrawal
     (or undated) no longer says what the rating is; only a later action counts. With none,
     the agency's line has no rating and says when it was withdrawn.
+
+    With no issuer or senior unsecured rating of the company from an agency, a rating of
+    its own senior unsecured notes stands in (`own_note`), and failing that one of its
+    debt-issuing subsidiary (`debt_issuer`), which `via_issuer` names. `notes` says so.
     """
     def latest(pool):
         return sorted(pool, key=lambda r: (not r.provisional, r.date or "", -COVERING_CLASSES.index(r.rating_class)
@@ -517,6 +634,17 @@ def summarize(items: list[RatingItem]) -> list[RatingSummary]:
         long.setdefault(r.agency, r)
     for r in latest(r for r in items if counts_short(r) and current(r)):
         short.setdefault(r.agency, r)
+    via: dict[str, str] = {}
+    notes: dict[str, list[str]] = {}
+    for r in latest(r for r in items if own_note(r, company_name) and current(r)):
+        if r.agency not in long:
+            long[r.agency] = r
+            if r.score is not None and r.score < rating_scale.RATING_MAP["BBB-"]:
+                notes[r.agency] = [SPECULATIVE_NOTE]
+    for r in latest(r for r in items if debt_issuer(r, company_name) and current(r)):
+        if r.agency not in long:
+            long[r.agency], via[r.agency] = r, r.rated_entity
+            notes[r.agency] = [f"rating of {r.rated_entity}, the company's debt issuer"]
 
     out = []
     for agency in sorted(set(long) | set(short) | set(withdrawals), key=AGENCIES.index):
@@ -532,7 +660,8 @@ def summarize(items: list[RatingItem]) -> list[RatingSummary]:
             short_term_rating=st.rating if st else None, short_term_date=st.date if st else None,
             short_term_url=st.url if st else None, short_term_tier=st.provenance.tier if st else None,
             provisional=list(lt.provisional) if lt else [],
-            withdrawn=(w.date or "undated") if w else None, withdrawn_url=w.url if w else None))
+            withdrawn=(w.date or "undated") if w else None, withdrawn_url=w.url if w else None,
+            via_issuer=via.get(agency), notes=notes.get(agency, [])))
     return out
 
 

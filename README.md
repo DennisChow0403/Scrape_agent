@@ -144,6 +144,32 @@ from its own 10-Q):
   long-term (issuer or senior unsecured) rating of the parent. Weak records and
   subsidiaries stay in `ratings` but do not count. With `--need-short-term`, an
   agency also needs a strong short-term rating of the parent to count.
+- Two kinds of long-term record stand in for the parent's rating when an agency
+  has none of the parent itself, and count as covering:
+  - a rating of a senior unsecured note or bond the company itself issued.
+    AutoZone's bond prospectus reads "Ratings (Moody's / S&P / Fitch): Baa1 /
+    BBB / BBB"; that Baa1 is AutoZone's senior unsecured rating. It never
+    displaces an issuer rating, since an agency may notch a note below the
+    issuer (Fitch: Corebridge IDR A-, notes BBB+). Below investment grade the gap
+    is common (Moody's: Group 1 Automotive's notes Ba2), and `flags` says so. A
+    rating of a credit facility or loan does not count: loans are often secured
+    and rated above the notes;
+  - a rating of the company's debt-issuing subsidiary: an operating company
+    named for the group (Enterprise Products Operating LLC, which issues all of
+    Enterprise Products Partners' debt), the issuer of notes the quote calls the
+    company's own ("Moody's assigns Baa2 rating to HCA's proposed notes", issued
+    by HCA Inc.), or one whose debt the quote says the company guarantees.
+    `flags` names the subsidiary. A name alone ("... Finance", "... Capital") is
+    not enough: Rolls-Royce & Partners Finance is an engine-leasing joint
+    venture, and captive finance arms are rated on their own. Banks, insurers and
+    utilities never stand in for their holding company, and short-term ratings of
+    subsidiaries never stand in.
+- Moody's bank tables (its US banking outlooks) list each group under the
+  holding company's name, but only the "Hold Co Sr Rating" column rates the
+  holding company; the others rate the bank. A holding company's record read off
+  another column is weak: Commerce Bancshares' A3 and First Merchants' Baa1 are
+  their banks' issuer ratings, and both holding-company cells read "-". A bank
+  with no holding company (Bank OZK) is left alone.
 - One agent run can miss an agency that does rate the company: for Tesla, one
   level-3 run found S&P and Moody's, the next found only S&P. So when level 3
   finds some agencies but not others, it runs once more, naming only the missing

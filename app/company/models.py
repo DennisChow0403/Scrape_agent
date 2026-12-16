@@ -79,6 +79,10 @@ class RatingSummary(BaseModel):
     withdrawn: str | None = Field(None, description="when no current rating is left: the date (or 'undated') "
                                                     "the agency withdrew the parent's rating")
     withdrawn_url: str | None = None
+    via_issuer: str | None = Field(None, description="the debt-issuing subsidiary whose rating stands in "
+                                                     "when none of the company itself is found")
+    notes: list[str] = Field(default_factory=list, description="what to know about a stand-in line: a debt issuer's "
+                                                                "rating, or a sub-investment-grade note rating")
 
 
 class MarketData(BaseModel):
