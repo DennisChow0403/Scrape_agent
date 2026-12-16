@@ -655,7 +655,7 @@ def by_class(items: list[RatingItem], company_name: str | None = None) -> list[t
     nothing on or before a withdrawal). `basis` says whose rating it is: "parent", or,
     for issuer and senior unsecured with no rating of the company itself, "own_note" (its
     own senior unsecured notes) or "debt_issuer" (its debt-issuing subsidiary).
-    Provisional records stay in, with their reasons, for the weights to handle.
+    Provisional records stay in; a blank or pre-fresh_after date shows which they are.
     """
     withdrawals = _withdrawals(items)
     live = [r for r in items if r.evidence_strength == "strong" and _current(r, withdrawals)]

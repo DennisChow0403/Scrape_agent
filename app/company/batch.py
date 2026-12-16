@@ -28,7 +28,8 @@ Output, under `--out/<period>/`:
                                     senior unsecured, senior secured, subordinated, short-term):
                                     every current strong rating side by side, with score,
                                     outlook, date, basis (parent / own_note / debt_issuer) and
-                                    provisional reasons, for weighting into a continuous score.
+                                    for weighting into a continuous score. A blank or pre-2020
+                                    date marks a rating that only fills a gap.
                                     `in_pci_cell` marks the one the pci file shows.
   reports/<industry>/<ticker>.json  each company's full report; a rerun skips companies
                                     already done (--refresh redoes them).
@@ -63,7 +64,7 @@ EVIDENCE_FIELDS = ["ticker", "company_name", "agency", "rating", "rating_class",
                    "rating_date", "tier", "url", "evidence", "short_term_rating", "status", "flags",
                    "other_records", "dropped_records"]
 ALL_FIELDS = ["ticker", "company_name", "agency", "rating_class", "rating", "score", "outlook", "action",
-              "rating_date", "basis", "rated_entity", "provisional", "in_pci_cell", "tier", "url", "evidence"]
+              "rating_date", "basis", "rated_entity", "in_pci_cell", "tier", "url", "evidence"]
 FRESH_AFTER = "2020-01-01"
 
 
@@ -249,7 +250,7 @@ def class_rows(company: dict, report: dict | None) -> list[dict]:
             "ticker": company["ticker"], "company_name": company["company_name"], "agency": r.agency,
             "rating_class": r.rating_class, "rating": r.rating, "score": "" if r.score is None else r.score,
             "outlook": r.outlook or "", "action": r.action or "", "rating_date": r.date or "", "basis": basis,
-            "rated_entity": r.rated_entity or "", "provisional": "; ".join(r.provisional),
+            "rated_entity": r.rated_entity or "",
             "in_pci_cell": "yes" if shown and r.agency in AGENCY_COLUMNS else "",
             "tier": r.provenance.tier, "url": r.url or "", "evidence": r.evidence or ""})
     return rows

@@ -284,9 +284,11 @@ to review. It never writes into the pci repository.
     senior secured, subordinated, short-term. Each row has the symbol, `score`
     (long-term S&P / Moody's / Fitch), outlook, action, date, `basis` (`parent`,
     or for issuer and senior unsecured with no rating of the company itself,
-    `own_note` or `debt_issuer`), provisional reasons, tier, URL and quote.
+    `own_note` or `debt_issuer`), tier, URL and quote. A blank date (the page
+    shows none) or one before `--fresh-after` marks a rating kept only to fill a
+    gap.
     `in_pci_cell` marks the rating the pci file shows. It is meant for a
-    benchmark that weighs the classes (and dates, outlooks, provisional flags)
+    benchmark that weighs the classes (and dates and outlooks)
     into one continuous score rather than taking one label per agency. Per
     agency and class the record is chosen as for the pci cell: non-provisional
     first, then latest, nothing on or before a withdrawal.
