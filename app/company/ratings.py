@@ -620,6 +620,62 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, 
 ISSUER_GRACE_DAYS = 365  # agencies review a rating at least once a year
 
 
+def _latest(pool) -> list[RatingItem]:
+    """Best first: non-provisional, then latest, then issuer over senior unsecured, then lower tier."""
+    return sorted(pool, key=lambda r: (not r.provisional, r.date or "", -COVERING_CLASSES.index(r.rating_class)
+                                       if r.rating_class in COVERING_CLASSES else 0, -r.provenance.tier),
+                  reverse=True)
+
+
+def _withdrawals(items: list[RatingItem]) -> dict[str, RatingItem]:
+    """Per agency, the latest record saying it withdrew the parent's rating."""
+    out: dict[str, RatingItem] = {}
+    for r in sorted((r for r in items if r.is_parent and WITHDRAWN in r.weak_reasons),
+                    key=lambda r: r.date or "", reverse=True):
+        out.setdefault(r.agency, r)
+    return out
+
+
+def _current(r: RatingItem, withdrawals: dict[str, RatingItem]) -> bool:
+    """Not superseded by a withdrawal: dated after it, or no dated withdrawal."""
+    w = withdrawals.get(r.agency)
+    return w is None or w.date is None or (r.date is not None and r.date > w.date)
+
+
+BY_CLASS = ("issuer_long_term", "senior_unsecured", "senior_secured", "subordinated", "short_term")
+
+
+def by_class(items: list[RatingItem], company_name: str | None = None) -> list[tuple[str, RatingItem]]:
+    """Every agency's current strong rating of the company in each class, as (basis, record).
+
+    Where `summarize` picks one long-term rating per agency for the pci cell, this keeps
+    the issuer, senior unsecured, senior secured, subordinated and short-term ratings side
+    by side, for a benchmark that weighs them into one continuous score. Per agency and
+    class the record is chosen as in `summarize` (non-provisional first, then latest;
+    nothing on or before a withdrawal). `basis` says whose rating it is: "parent", or,
+    for issuer and senior unsecured with no rating of the company itself, "own_note" (its
+    own senior unsecured notes) or "debt_issuer" (its debt-issuing subsidiary).
+    Provisional records stay in, with their reasons, for the weights to handle.
+    """
+    withdrawals = _withdrawals(items)
+    live = [r for r in items if r.evidence_strength == "strong" and _current(r, withdrawals)]
+    out: list[tuple[str, RatingItem]] = []
+    for agency in sorted({r.agency for r in live}, key=AGENCIES.index):
+        mine = [r for r in live if r.agency == agency]
+        for cls in BY_CLASS:
+            pools = [("parent", [r for r in mine if r.is_parent and r.rating_class == cls])]
+            if cls == "senior_unsecured":
+                pools.append(("own_note", [r for r in mine if own_note(r, company_name)]))
+            if cls in COVERING_CLASSES:
+                pools.append(("debt_issuer", [r for r in mine if r.rating_class == cls
+                                              and debt_issuer(r, company_name)]))
+            for basis, pool in pools:
+                if pool:
+                    out.append((basis, _latest(pool)[0]))
+                    break
+    return out
+
+
 def _close_enough(issuer_date: str | None, other_date: str | None) -> bool:
     """Is the issuer record no more than ISSUER_GRACE_DAYS older than the other one?"""
     if issuer_date is None or other_date is None:
@@ -648,19 +704,11 @@ def summarize(items: list[RatingItem], company_name: str | None = None) -> list[
     its own senior unsecured notes stands in (`own_note`), and failing that one of its
     debt-issuing subsidiary (`debt_issuer`), which `via_issuer` names. `notes` says so.
     """
-    def latest(pool):
-        return sorted(pool, key=lambda r: (not r.provisional, r.date or "", -COVERING_CLASSES.index(r.rating_class)
-                                           if r.rating_class in COVERING_CLASSES else 0, -r.provenance.tier),
-                      reverse=True)
-
-    withdrawals: dict[str, RatingItem] = {}
-    for r in sorted((r for r in items if r.is_parent and WITHDRAWN in r.weak_reasons),
-                    key=lambda r: r.date or "", reverse=True):
-        withdrawals.setdefault(r.agency, r)
+    latest = _latest
+    withdrawals = _withdrawals(items)
 
     def current(r: RatingItem) -> bool:
-        w = withdrawals.get(r.agency)
-        return w is None or w.date is None or (r.date is not None and r.date > w.date)
+        return _current(r, withdrawals)
 
     long: dict[str, RatingItem] = {}
     short: dict[str, RatingItem] = {}

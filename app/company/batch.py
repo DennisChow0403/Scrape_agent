@@ -23,6 +23,13 @@ Output, under `--out/<period>/`:
   <industry>_<period>_evidence.csv  one row per company and agency: rating date, class,
                                     rated entity, URL, quote, evidence grade, short-term
                                     rating, and why a cell is empty.
+  <industry>_<period>_ratings_all.csv
+                                    one row per company, agency and rating class (issuer,
+                                    senior unsecured, senior secured, subordinated, short-term):
+                                    every current strong rating side by side, with score,
+                                    outlook, date, basis (parent / own_note / debt_issuer) and
+                                    provisional reasons, for weighting into a continuous score.
+                                    `in_pci_cell` marks the one the pci file shows.
   reports/<industry>/<ticker>.json  each company's full report; a rerun skips companies
                                     already done (--refresh redoes them).
 
@@ -44,6 +51,7 @@ from pathlib import Path
 from app.company import ratings
 from app.company.firecrawl_agent import FirecrawlAgent
 from app.company.ladder import Settings
+from app.company.models import RatingItem
 from app.company.report import build_report
 from app.company.sec import SecClient
 
@@ -54,6 +62,8 @@ AGENCY_COLUMNS = {"S&P": "sp_rating", "Moody's": "moodys_rating", "Fitch": "fitc
 EVIDENCE_FIELDS = ["ticker", "company_name", "agency", "rating", "rating_class", "rated_entity", "outlook",
                    "rating_date", "tier", "url", "evidence", "short_term_rating", "status", "flags",
                    "other_records", "dropped_records"]
+ALL_FIELDS = ["ticker", "company_name", "agency", "rating_class", "rating", "score", "outlook", "action",
+              "rating_date", "basis", "rated_entity", "provisional", "in_pci_cell", "tier", "url", "evidence"]
 FRESH_AFTER = "2020-01-01"
 
 
@@ -221,6 +231,30 @@ def rows_for(company: dict, report: dict | None, pulled: str,
     return pci, evidence
 
 
+def class_rows(company: dict, report: dict | None) -> list[dict]:
+    """The company's current strong ratings, one row per agency and rating class."""
+    if report is None:
+        return []
+    items = [RatingItem.model_validate(r) for r in report["ratings"]]
+    summary = {s["agency"]: s for s in report["ratings_summary"]}
+    rows = []
+    for basis, r in ratings.by_class(items, (report.get("company") or {}).get("name")):
+        s = summary.get(r.agency) or {}
+        if r.rating_class == "short_term":
+            shown = s.get("short_term_rating") == r.rating and s.get("short_term_url") == r.url
+        else:
+            shown = (s.get("rating"), s.get("rating_class"), s.get("url"), s.get("date")) == \
+                (r.rating, r.rating_class, r.url, r.date)
+        rows.append({
+            "ticker": company["ticker"], "company_name": company["company_name"], "agency": r.agency,
+            "rating_class": r.rating_class, "rating": r.rating, "score": "" if r.score is None else r.score,
+            "outlook": r.outlook or "", "action": r.action or "", "rating_date": r.date or "", "basis": basis,
+            "rated_entity": r.rated_entity or "", "provisional": "; ".join(r.provisional),
+            "in_pci_cell": "yes" if shown and r.agency in AGENCY_COLUMNS else "",
+            "tier": r.provenance.tier, "url": r.url or "", "evidence": r.evidence or ""})
+    return rows
+
+
 # ---------------------------------------------------------------------- main
 
 def main(argv: list[str] | None = None) -> int:
@@ -269,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n== {industry}: {len(companies)} companies from {origin}", flush=True)
         report_dir = out / "reports" / industry
         report_dir.mkdir(parents=True, exist_ok=True)
-        pci_rows, evidence_rows = [], []
+        pci_rows, evidence_rows, all_rows = [], [], []
         for company in companies:
             path = report_dir / f"{company['ticker']}.json"
             saved = json.loads(path.read_text()) if path.exists() and not args.refresh else None
@@ -311,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
             pci, ev = rows_for(company, report, pulled, drop_before)
             pci_rows.append(pci)
             evidence_rows.extend(ev)
+            all_rows.extend(class_rows(company, report))
 
         with (out / f"{industry}_{token}.csv").open("w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=PCI_FIELDS, lineterminator="\n")
@@ -320,6 +355,10 @@ def main(argv: list[str] | None = None) -> int:
             w = csv.DictWriter(fh, fieldnames=EVIDENCE_FIELDS, lineterminator="\n")
             w.writeheader()
             w.writerows(evidence_rows)
+        with (out / f"{industry}_{token}_ratings_all.csv").open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=ALL_FIELDS, lineterminator="\n")
+            w.writeheader()
+            w.writerows(all_rows)
         filled = sum(1 for r in pci_rows for c in AGENCY_COLUMNS.values() if r[c])
         print(f"   wrote {industry}_{token}.csv: {filled} of {3 * len(pci_rows)} agency cells filled", flush=True)
 

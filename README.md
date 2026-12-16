@@ -279,6 +279,17 @@ to review. It never writes into the pci repository.
     `rating withdrawn (<date>)`, `only undated or pre-<year> ratings found (dropped)`,
     `not searched yet (SEC filings only ...)`, `not run (no agent budget)`,
     `inconclusive (...)`).
+  - `<industry>_<period>_ratings_all.csv` keeps every current strong rating side
+    by side, one row per company, agency and class: issuer, senior unsecured,
+    senior secured, subordinated, short-term. Each row has the symbol, `score`
+    (long-term S&P / Moody's / Fitch), outlook, action, date, `basis` (`parent`,
+    or for issuer and senior unsecured with no rating of the company itself,
+    `own_note` or `debt_issuer`), provisional reasons, tier, URL and quote.
+    `in_pci_cell` marks the rating the pci file shows. It is meant for a
+    benchmark that weighs the classes (and dates, outlooks, provisional flags)
+    into one continuous score rather than taking one label per agency. Per
+    agency and class the record is chosen as for the pci cell: non-provisional
+    first, then latest, nothing on or before a withdrawal.
 - **Provisional ratings.** Two kinds of record fill a cell only when nothing
   better turns up, and are named in `flags` and in the `source` text:
   - a rating that is undated or dated before `--fresh-after` (default
