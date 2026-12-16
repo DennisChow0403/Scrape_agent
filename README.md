@@ -169,7 +169,10 @@ from its own 10-Q):
   holding company; the others rate the bank. A holding company's record read off
   another column is weak: Commerce Bancshares' A3 and First Merchants' Baa1 are
   their banks' issuer ratings, and both holding-company cells read "-". A bank
-  with no holding company (Bank OZK) is left alone.
+  with no holding company (Bank OZK) is left alone. Likewise a holding company's
+  record whose quote names a bank as the issuer is weak: Moody's "Issuer: Bank
+  of New York Mellon (The)" is the bank (Aa2); the holding company is "Bank of
+  New York Mellon Corporation", whose senior debt BNY's own page lists at Aa3.
 - One agent run can miss an agency that does rate the company: for Tesla, one
   level-3 run found S&P and Moody's, the next found only S&P. So when level 3
   finds some agencies but not others, it runs once more, naming only the missing
@@ -179,8 +182,13 @@ from its own 10-Q):
   company, and the open web then finds only ratings of other entities: for Tesla
   it returned 32 Fitch ratings of lease ABS tranches and cost 65 credits.
 - `ratings_summary` has one line per agency: the latest strong long-term rating
-  of the parent (`rating`, `score`; an issuer rating wins a tie with senior
-  unsecured) and the latest strong short-term one (`short_term_rating`). Either
+  of the parent (`rating`, `score`) and the latest strong short-term one
+  (`short_term_rating`). The issuer rating is the one wanted: senior unsecured
+  rates a class of debt, which agencies may notch below the issuer (Fitch on
+  bank holding companies, S&P on utility holding companies, high-yield issuers
+  with much secured debt). So a later senior unsecured record gives way to an
+  issuer record dated at most a year earlier: PNC's 10-Q of 30 Sep (senior
+  unsecured A) does not displace Fitch's IDR of 28 Sep (A+). Either
   side is empty when it was not found. Short-term symbols are stored in the
   agency's own form whatever the source printed: `A-1` (not `A1`), `P-1` (not
   `P1` or `Prime-1`), `F1` (not `F-1`).

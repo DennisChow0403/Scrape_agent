@@ -347,7 +347,7 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
         reasons.append(NOT_ON_SCALE)
     if says_withdrawn(evidence):
         reasons.append(WITHDRAWN)
-    if (bank := bank_table_reason(rating, evidence, rated_entity)) is not None:
+    if (bank := bank_table_reason(rating, evidence, rated_entity) or bank_issuer_reason(evidence, rated_entity)):
         reasons.append(bank)
     parsed = urlparse(url or "")
     host = parsed.netloc.lower().removeprefix("www.")
@@ -432,6 +432,24 @@ def bank_table_reason(rating: str, evidence: str | None, rated_entity: str | Non
             continue
         if cells[at] != rating:
             return f"a bank's rating in a Moody's bank table; the holding-company column shows '{cells[at]}'"
+    return None
+
+
+_ISSUER_LINE_RE = re.compile(r"\bIssuer:\s*([^\n|]+?)\s*(?:\n|\.\.|\||$)")
+_BANK_NAME_RE = re.compile(r"\bbank\b|trust company|\bN\.\s?A\.|national association", re.I)
+
+
+def bank_issuer_reason(evidence: str | None, rated_entity: str | None) -> str | None:
+    """A holding company's record whose quote names a bank as the issuer.
+
+    Moody's rating-action lists start "Issuer: Bank of New York Mellon (The)": that is the
+    bank; the holding company is "Bank of New York Mellon Corporation (The)".
+    """
+    if not evidence or not rated_entity or not _HOLDCO_NAME_RE.search(rated_entity):
+        return None
+    for name in _ISSUER_LINE_RE.findall(evidence):
+        if _BANK_NAME_RE.search(name) and not _HOLDCO_NAME_RE.search(name):
+            return f"a bank's rating: the quote names '{name}' as the issuer"
     return None
 
 
@@ -599,12 +617,28 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, 
     return kept, dropped, summarize(kept, company_name)
 
 
+ISSUER_GRACE_DAYS = 365  # agencies review a rating at least once a year
+
+
+def _close_enough(issuer_date: str | None, other_date: str | None) -> bool:
+    """Is the issuer record no more than ISSUER_GRACE_DAYS older than the other one?"""
+    if issuer_date is None or other_date is None:
+        return issuer_date is None and other_date is None
+    return (date.fromisoformat(other_date) - date.fromisoformat(issuer_date)).days <= ISSUER_GRACE_DAYS
+
+
 def summarize(items: list[RatingItem], company_name: str | None = None) -> list[RatingSummary]:
     """Per agency: the latest strong long-term and short-term ratings of the parent.
 
     A non-provisional record beats a provisional one whatever their dates (the agency's own
-    symbol over a converted "mid-A", anything dated over an undated or old one). For
-    long-term, an issuer rating wins a tie with senior unsecured on the same date.
+    symbol over a converted "mid-A", anything dated over an undated or old one).
+
+    For long-term, the issuer rating is the one wanted; senior unsecured is a debt-class
+    rating that agencies may notch below it (Fitch on bank holding companies: PNC IDR A+,
+    senior unsecured A). So a later senior unsecured record gives way to an issuer record
+    of the same standing dated at most `ISSUER_GRACE_DAYS` earlier: PNC's 10-Q of 30 Sep
+    does not displace Fitch's IDR of 28 Sep. An older issuer record may be stale, and
+    the later record then stands.
 
     When the agency withdrew the parent's rating, a record dated on or before the withdrawal
     (or undated) no longer says what the rating is; only a later action counts. With none,
@@ -632,6 +666,14 @@ def summarize(items: list[RatingItem], company_name: str | None = None) -> list[
     short: dict[str, RatingItem] = {}
     for r in latest(r for r in items if counts(r) and current(r)):
         long.setdefault(r.agency, r)
+    for agency, lt in list(long.items()):
+        if lt.rating_class == "issuer_long_term":
+            continue
+        issuer = next(iter(latest(r for r in items if counts(r) and current(r) and r.agency == agency
+                                  and r.rating_class == "issuer_long_term"
+                                  and bool(r.provisional) == bool(lt.provisional))), None)
+        if issuer is not None and _close_enough(issuer.date, lt.date):
+            long[agency] = issuer
     for r in latest(r for r in items if counts_short(r) and current(r)):
         short.setdefault(r.agency, r)
     via: dict[str, str] = {}
