@@ -338,9 +338,12 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
     reasons = []
     if rating_scale.is_national(rating, rating_type):
         reasons.append(NATIONAL)
-    elif agency in rating_scale.SCORED_AGENCIES and rating_class != "short_term" \
-            and rating_scale.score(agency, rating) is None:
+    elif agency in rating_scale.SCORED_AGENCIES and (
+            not rating_scale.is_short_symbol(agency, rating) if rating_class == "short_term"
+            else rating_scale.score(agency, rating) is None):
         reasons.append(NOT_ON_SCALE)
+    if says_withdrawn(evidence):
+        reasons.append(WITHDRAWN)
     parsed = urlparse(url or "")
     host = parsed.netloc.lower().removeprefix("www.")
     if not host:
@@ -365,6 +368,37 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
 NO_SYMBOL = "evidence does not quote the rating symbol"
 NOT_ON_SCALE = "not a rating symbol on the agency's scale"
 NATIONAL = "national-scale rating, not the agency's global scale"
+WITHDRAWN = "the source says the rating was withdrawn"
+_WITHDREW_RE = re.compile(r"\bwithdr(?:ew|awn|aws|aw|awing|awal)\b", re.I)
+# A withdrawal of all the company's ratings, or of the issuer rating ...
+_ALL_RE = re.compile(r"\ball\b[^.;]*\bratings\b", re.I)
+_ISSUER_RE = re.compile(r"\bissuer\b|\bIDRs?\b|\bCFR\b|corporate (?:credit|family)", re.I)
+# ... or of "the rating" / "its ratings", unless the sentence is about a debt issue.
+_THE_RATING_RE = re.compile(r"\b(?:the|its|our)\s+ratings?\b", re.I)
+_ISSUE_RE = re.compile(r"\bnotes?\b|\bbonds?\b|debentures?|issue[- ]level|issue ratings?|facility|\bloans?\b|"
+                       r"\bpaper\b|tranche|\bseries\b|\bshort[- ]term\b", re.I)
+
+
+def says_withdrawn(evidence: str | None) -> bool:
+    """Does the quote say the agency withdrew this rating (Fitch's "affirmed ... and
+    simultaneously withdrawn all of its ratings", S&P's "withdrew all its ratings on X")?
+
+    A withdrawn rating is no longer current, so it must not fill a cell. A sentence that
+    withdraws only an issue rating ("we withdrew our ratings on the redeemed notes") or a
+    short-term rating leaves the issuer rating standing and does not count.
+    """
+    for sentence in re.split(r"(?<=[.;!?])\s+|\s\.\.\.\s", evidence or ""):
+        if not _WITHDREW_RE.search(sentence):
+            continue
+        if _ALL_RE.search(sentence):
+            return True
+        if _ISSUER_RE.search(sentence) and not re.search(r"\bshort[- ]term\b", sentence, re.I):
+            return True
+        if _THE_RATING_RE.search(sentence) and not _ISSUE_RE.search(sentence):
+            return True
+    return False
+
+
 # A borrowed quote must name the kind of rating it is used for, so an issue-level
 # "AA+ on the new notes" never stands in for an issuer rating.
 CLASS_WORDS = {
@@ -458,31 +492,47 @@ def summarize(items: list[RatingItem]) -> list[RatingSummary]:
     A non-provisional record beats a provisional one whatever their dates (the agency's own
     symbol over a converted "mid-A", anything dated over an undated or old one). For
     long-term, an issuer rating wins a tie with senior unsecured on the same date.
+
+    When the agency withdrew the parent's rating, a record dated on or before the withdrawal
+    (or undated) no longer says what the rating is; only a later action counts. With none,
+    the agency's line has no rating and says when it was withdrawn.
     """
     def latest(pool):
         return sorted(pool, key=lambda r: (not r.provisional, r.date or "", -COVERING_CLASSES.index(r.rating_class)
                                            if r.rating_class in COVERING_CLASSES else 0, -r.provenance.tier),
                       reverse=True)
 
+    withdrawals: dict[str, RatingItem] = {}
+    for r in sorted((r for r in items if r.is_parent and WITHDRAWN in r.weak_reasons),
+                    key=lambda r: r.date or "", reverse=True):
+        withdrawals.setdefault(r.agency, r)
+
+    def current(r: RatingItem) -> bool:
+        w = withdrawals.get(r.agency)
+        return w is None or w.date is None or (r.date is not None and r.date > w.date)
+
     long: dict[str, RatingItem] = {}
     short: dict[str, RatingItem] = {}
-    for r in latest(r for r in items if counts(r)):
+    for r in latest(r for r in items if counts(r) and current(r)):
         long.setdefault(r.agency, r)
-    for r in latest(r for r in items if counts_short(r)):
+    for r in latest(r for r in items if counts_short(r) and current(r)):
         short.setdefault(r.agency, r)
 
     out = []
-    for agency in sorted(set(long) | set(short), key=AGENCIES.index):
+    for agency in sorted(set(long) | set(short) | set(withdrawals), key=AGENCIES.index):
         lt, st = long.get(agency), short.get(agency)
+        w = withdrawals.get(agency) if lt is None else None
+        base = lt or st or w
         out.append(RatingSummary(
             agency=agency,
             rating=lt.rating if lt else None, rating_class=lt.rating_class if lt else None,
-            rated_entity=(lt or st).rated_entity, outlook=(lt or st).outlook,
+            rated_entity=base.rated_entity, outlook=base.outlook if (lt or st) else None,
             date=lt.date if lt else None, score=lt.score if lt else None,
             url=lt.url if lt else None, tier=lt.provenance.tier if lt else None,
             short_term_rating=st.rating if st else None, short_term_date=st.date if st else None,
             short_term_url=st.url if st else None, short_term_tier=st.provenance.tier if st else None,
-            provisional=list(lt.provisional) if lt else []))
+            provisional=list(lt.provisional) if lt else [],
+            withdrawn=(w.date or "undated") if w else None, withdrawn_url=w.url if w else None))
     return out
 
 

@@ -122,7 +122,8 @@ def needs_rerun(report: dict, max_tier: int, fresh_after: str | None = FRESH_AFT
     if run_state(report) is not None:
         return True
     meta = report.get("batch") or {}
-    settled = {s["agency"] for s in report["ratings_summary"] if s.get("rating") and not s.get("provisional")}
+    settled = {s["agency"] for s in report["ratings_summary"]
+               if (s.get("rating") and not s.get("provisional")) or s.get("withdrawn")}
     if set(AGENCY_COLUMNS) <= settled:
         return False
     return (meta.get("max_tier", 4) < max_tier or meta.get("fresh_after") != fresh_after
@@ -145,7 +146,7 @@ def run_state(report: dict) -> str | None:
     Checked whenever an agency is missing, not only when nothing was found: a run that found
     S&P and then failed (or ran out of credits) before the agencies' sites were searched for
     the others has not shown that Moody's and Fitch do not rate the company."""
-    found = {s["agency"] for s in report["ratings_summary"] if s.get("rating")}
+    found = {s["agency"] for s in report["ratings_summary"] if s.get("rating") or s.get("withdrawn")}
     if set(AGENCY_COLUMNS) <= found:
         return None
     attempts = [a for a in report["ladder"] if a["section"] == "ratings"]
@@ -187,6 +188,10 @@ def rows_for(company: dict, report: dict | None, pulled: str,
             sources.append(f"{agency} {s['rating']} {s.get('date') or 'undated'} {s.get('url') or ''}".strip()
                            + (f" [{flags}]" if flags else ""))
             status = "found"
+        elif s.get("withdrawn"):
+            # Not a gap: the agency's own release says it no longer rates the company.
+            status = f"rating withdrawn ({s['withdrawn']})"
+            sources.append(f"{agency} rating withdrawn {s['withdrawn']} {s.get('withdrawn_url') or ''}".strip())
         else:
             status = state or ("not found" if official else "not searched yet (SEC filings only; agency sites not run)")
             if status == "not found" and any(d.startswith(agency + " ") for d in dropped):

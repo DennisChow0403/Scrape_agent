@@ -124,7 +124,18 @@ from its own 10-Q):
   national-scale ratings (Fitch `AAA(col)`, S&P `mxAAA`, Moody's `Aaa.mx`, or a
   rating the source calls "national scale"), lowercase stand-alone assessments
   (S&P / Fitch `bbb-`) and labels such as Moody's `B1-PD`. A national-scale
-  short-term rating (`F1+(col)`) is weak too.
+  short-term rating (`F1+(col)`) is weak too, and so is a short-term label that
+  is not on the agency's short-term scale (Moody's `SGL-1` liquidity rating,
+  `WR` for withdrawn, or a long-term symbol put in the short-term field).
+- A record is also weak when its quote says the agency withdrew the rating:
+  all the company's ratings, the issuer rating / IDR / corporate family rating,
+  or "the rating" in a sentence that names no debt issue. Fitch often affirms and
+  withdraws in one release ("affirmed Siemens AG's IDR at 'A+' ... Fitch has
+  subsequently withdrawn the rating"); S&P withdrew all its Holcim ratings in
+  February 2026. A withdrawal of issue ratings on redeemed notes, or of the
+  short-term rating alone, does not count. Records of that agency dated on or
+  before the withdrawal (or undated) are then set aside, and only a later action
+  can fill the cell.
   A record whose only flaw is the missing symbol may borrow the quote of a
   sibling record from the same agency, if that sibling rates the parent and its
   quote names the rating kind (S&P's "Issuer Credit Rating AA+/Stable/A-1+" is
@@ -231,7 +242,7 @@ to review. It never writes into the pci repository.
   - `<industry>_<period>_evidence.csv` has one row per company and agency: rating
     date, class, rated entity, URL, quote, short-term rating, `flags`, other
     records, dropped records, and a status (`found`, `not found`,
-    `only undated or pre-<year> ratings found (dropped)`,
+    `rating withdrawn (<date>)`, `only undated or pre-<year> ratings found (dropped)`,
     `not searched yet (SEC filings only ...)`, `not run (no agent budget)`,
     `inconclusive (...)`).
 - **Provisional ratings.** Two kinds of record fill a cell only when nothing

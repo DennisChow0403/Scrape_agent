@@ -76,6 +76,9 @@ class RatingSummary(BaseModel):
     short_term_url: str | None = None
     short_term_tier: int | None = None
     provisional: list[str] = Field(default_factory=list, description="the long-term record's provisional reasons")
+    withdrawn: str | None = Field(None, description="when no current rating is left: the date (or 'undated') "
+                                                    "the agency withdrew the parent's rating")
+    withdrawn_url: str | None = None
 
 
 class MarketData(BaseModel):

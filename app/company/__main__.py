@@ -139,7 +139,8 @@ def print_report(r: CompanyReport) -> None:
             score = f"{s.score:g}" if s.score is not None else "-"
             long = f"{s.rating or '-':6s} score={score:5s} {s.rating_class or '':17s} {s.date or '':10s}"
             short = f"short-term {s.short_term_rating or '-':5s} {s.short_term_date or '':10s}"
-            print(f"  {s.agency:8s} {long}  {short}  {s.outlook or ''}")
+            gone = f"  withdrawn {s.withdrawn}" if s.withdrawn else ""
+            print(f"  {s.agency:8s} {long}  {short}  {s.outlook or ''}{gone}")
         if not r.ratings_summary:
             print("  none")
         print(f"All rating records ({len(r.ratings)})")

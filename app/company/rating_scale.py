@@ -98,6 +98,21 @@ def normalize_short(agency: str, rating: str) -> str:
     return form[0].sub(form[1], text, count=1) if form else text
 
 
+# The short-term scales, for a symbol already in the agency's own form. Moody's "SGL-1"
+# (a liquidity rating) and "WR" (withdrawn) are not on them.
+_SHORT_SCALE = {
+    "S&P": re.compile(r"^(?:A-1\+|A-[123]|B|C|SD|D)(?=$|[\s(/*,;])"),
+    "Fitch": re.compile(r"^(?:F1\+|F[123]|B|C|RD|D)(?=$|[\s(/*,;])"),
+    "Moody's": re.compile(r"^(?:P-[123]|NP)(?=$|[\s(/*,;])"),
+}
+
+
+def is_short_symbol(agency: str, rating: str) -> bool:
+    """Is this (normalized) short-term rating a symbol on the agency's short-term scale?"""
+    scale = _SHORT_SCALE.get(agency)
+    return scale is None or bool(scale.match((rating or "").strip()))
+
+
 def short_spellings(agency: str, rating: str) -> list[str]:
     """Every way a source may print this short-term symbol, the stored form first."""
     text = (rating or "").strip()
