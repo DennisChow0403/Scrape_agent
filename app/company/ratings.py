@@ -185,6 +185,7 @@ def to_item(ctx: Context, tier: int, row: dict, window_end: date) -> RatingItem 
     rating_class = row.get("rating_class") if row.get("rating_class") in RATING_CLASSES else "other"
     if rating_class == "other":
         rating_class = classify(row.get("rating_type") or "")
+    rating_class = source_class(url, rating_class)
     rating, converted_from = convert_if_range(agency, rating, rating_class)
     if rating_class == "short_term":
         rating = rating_scale.normalize_short(agency, rating)
@@ -345,8 +346,10 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
             not rating_scale.is_short_symbol(agency, rating) if rating_class == "short_term"
             else rating_scale.score(agency, rating) is None):
         reasons.append(NOT_ON_SCALE)
-    if says_withdrawn(evidence):
+    if says_withdrawn(evidence) or url_says_withdrawn(url, rated_entity):
         reasons.append(WITHDRAWN)
+    if evidence and _GRID_RE.search(evidence):
+        reasons.append(PRICING_GRID)
     if (bank := bank_table_reason(rating, evidence, rated_entity) or bank_issuer_reason(evidence, rated_entity)):
         reasons.append(bank)
     parsed = urlparse(url or "")
@@ -355,6 +358,8 @@ def weak_reasons(tier: int, agency: str, rating: str, url: str | None, evidence:
         reasons.append("no source URL")
     elif not parsed.path.strip("/") and not parsed.query:
         reasons.append("URL is a site homepage, not the page with the rating")
+    elif _FEED_RE.search(host + parsed.path):
+        reasons.append(FEED)
     if tier == 2 and host and not (host == "sec.gov" or host.endswith(".sec.gov")):
         reasons.append("level-2 record not from an SEC document")
     for other, domains in AGENCY_DOMAINS.items():
@@ -374,6 +379,16 @@ NO_SYMBOL = "evidence does not quote the rating symbol"
 NOT_ON_SCALE = "not a rating symbol on the agency's scale"
 NATIONAL = "national-scale rating, not the agency's global scale"
 WITHDRAWN = "the source says the rating was withdrawn"
+PRICING_GRID = "a credit agreement's pricing grid: rating levels that set the loan margin, not the company's rating"
+FEED = "URL is a rolling news list, not the page with the rating"
+_GRID_RE = re.compile(r"\bPricing (?:Level|Tier|Grid)\b|\bApplicable (?:Rate|Margin)\b|\bPublic Debt Rating\b", re.I)
+_FEED_RE = re.compile(r"^ratings\.moodys\.com/ratings-news?/?$")
+# Fitch titles a release that ends its coverage "Fitch Affirms X; Withdraws Ratings", and the
+# URL slug carries the title. The quote then often holds only the affirmation.
+_WITHDRAW_SLUG_RE = re.compile(r"withdraws?-(?P<rest>[a-z0-9-]*)")
+_SLUG_FILLER = {"rating", "ratings", "all", "its", "the", "idr", "idrs"}
+_SLUG_ISSUE = {"notes", "note", "bonds", "short", "cp", "commercial", "paper", "loan", "loans", "facility",
+               "preferred", "debentures", "series", "tranche", "hybrid", "subordinated"}
 _WITHDREW_RE = re.compile(r"\bwithdr(?:ew|awn|aws|aw|awing|awal)\b", re.I)
 # A withdrawal of all the company's ratings, or of the issuer rating ...
 _ALL_RE = re.compile(r"\ball\b[^.;]*\bratings\b", re.I)
@@ -382,6 +397,33 @@ _ISSUER_RE = re.compile(r"\bissuer\b|\bIDRs?\b|\bCFR\b|corporate (?:credit|famil
 _THE_RATING_RE = re.compile(r"\b(?:the|its|our)\s+ratings?\b", re.I)
 _ISSUE_RE = re.compile(r"\bnotes?\b|\bbonds?\b|debentures?|issue[- ]level|issue ratings?|facility|\bloans?\b|"
                        r"\bpaper\b|tranche|\bseries\b|\bshort[- ]term\b", re.I)
+
+
+def source_class(url: str | None, rating_class: str) -> str:
+    """The class a source fixes whatever the agent called it: the CDS tables in Moody's
+    Weekly Market Outlook print each issuer's "Senior Ratings", a senior unsecured rating."""
+    if rating_class == "issuer_long_term" and "weekly-market-outlook" in urlparse(url or "").path.lower():
+        return "senior_unsecured"
+    return rating_class
+
+
+def url_says_withdrawn(url: str | None, rated_entity: str | None) -> bool:
+    """Does the URL slug say this action withdrew the rated entity's ratings?
+
+    "fitch-affirms-walt-disney-at-a-withdraws-ratings-29-09-2025" and
+    "fitch-affirms-withdraws-accenture-ratings-08-08-2025" do; "...-withdraws-spirit-ratings"
+    on a Boeing record does not (another company), nor does "...-withdraws-notes-rating"
+    (one issue).
+    """
+    m = _WITHDRAW_SLUG_RE.search(urlparse(url or "").path.lower().rsplit("/", 1)[-1])
+    if not m:
+        return False
+    rest = re.sub(r"-?\d{2}-\d{2}-\d{4}$", "", m.group("rest"))
+    words = [w for w in rest.split("-") if w and w not in _SLUG_FILLER]
+    if any(w in _SLUG_ISSUE for w in words):
+        return False
+    lead = _lead_word(rated_entity) if rated_entity else None
+    return not words or (lead is not None and lead in words)
 
 
 def says_withdrawn(evidence: str | None) -> bool:
@@ -583,21 +625,51 @@ def counts_short(r: RatingItem) -> bool:
     return r.evidence_strength == "strong" and r.is_parent and r.rating_class == "short_term"
 
 
-def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, company_name: str | None = None
-             ) -> tuple[list[RatingItem], list[RatingItem], list[RatingSummary]]:
+REVIEW_ACTIONS = ("drop", "entity", "class", "date", "rating")
+
+
+def review_key(agency: str, rating_class: str, rating: str, url: str | None) -> tuple:
+    """How a reviewed record is matched: agency, class, symbol (short-term normalized) and URL."""
+    symbol = rating_scale.normalize_short(agency, rating) if rating_class == "short_term" else (rating or "").strip()
+    return agency, rating_class, symbol, (url or "").strip()
+
+
+def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, company_name: str | None = None,
+             review: list[dict] | None = None) -> tuple[list[RatingItem], list[RatingItem], list[RatingSummary]]:
     """Apply today's record rules to records saved by an earlier run: (kept, dropped, summary).
 
     Range wording is converted, grades and provisional reasons are recomputed, and what
     `drop_before` rules out is set aside, so a saved report reads as a fresh run would,
     without spending credits.
+
+    `review` holds what a person (or a checking pass) found by opening the source page:
+    rows with ticker, agency, rating_class, rating, url, action, value, reason, checked.
+    `drop` makes the record weak, `entity` says whose rating it really is (a subsidiary's,
+    so not the company's), `class` corrects the rating class, `date` gives the date the
+    page shows, `rating` gives the symbol the page shows (its `reason` quotes the page and
+    becomes the record's evidence).
     """
+    checks: dict[tuple, list[dict]] = {}
+    for e in review or []:
+        checks.setdefault(review_key(e["agency"], e["rating_class"], e["rating"], e["url"]), []).append(e)
     kept, dropped = [], []
     for row in raw:
         item = RatingItem.model_validate(row)
+        mine = checks.get(review_key(item.agency, item.rating_class, item.rating, item.url), [])
         when, unshown = check_date(parse_date(item.date), item.url, item.evidence)
         if unshown is None:  # an earlier run may already have set the agent's date aside
             unshown = next((m.group(1) for p in item.provisional
                             if (m := re.search(r"the agent gave (\d{4}-\d\d-\d\d)", p))), None)
+        for e in mine:
+            if e["action"] == "date":
+                when, unshown = date.fromisoformat(e["value"]), None
+            elif e["action"] == "class":
+                item.rating_class = e["value"]
+            elif e["action"] == "rating":
+                item.rating, item.evidence = e["value"], f"[checked {e['checked']}] {e['reason']}"
+            elif e["action"] == "entity":
+                item.rated_entity, item.entity_role, item.is_parent = e["value"], "subsidiary", False
+        item.rating_class = source_class(item.url, item.rating_class)
         item.date = when.isoformat() if when else None
         if too_old(when, drop_before):
             dropped.append(item)
@@ -611,6 +683,7 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, 
         item.weak_reasons = weak_reasons(item.provenance.tier, item.agency, item.rating, item.url, item.evidence,
                                          item.rating_class, quoted=converted_from, rating_type=item.rating_type,
                                          rated_entity=item.rated_entity)
+        item.weak_reasons += [f"checked {e['checked']}: {e['reason']}" for e in mine if e["action"] == "drop"]
         item.evidence_strength = "weak" if item.weak_reasons else "strong"
         item.provisional = provisional_reasons(when, converted_from, fresh_after, unshown)
         kept.append(item)

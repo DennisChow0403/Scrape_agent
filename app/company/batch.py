@@ -141,11 +141,30 @@ def needs_rerun(report: dict, max_tier: int, fresh_after: str | None = FRESH_AFT
             or meta.get("drop_before") != drop_before)
 
 
-def reassess_saved(report: dict, fresh_after: str | None, drop_before: str | None) -> None:
+REVIEW_DIR = Path(__file__).resolve().parents[2] / "data" / "ratings_review"
+REVIEW_FIELDS = ["ticker", "agency", "rating_class", "rating", "url", "action", "value", "reason", "checked"]
+
+
+def load_review(token: str) -> dict[str, list[dict]]:
+    """data/ratings_review/<period>.csv by ticker: corrections found by opening the source pages."""
+    path = REVIEW_DIR / f"{token}.csv"
+    out: dict[str, list[dict]] = {}
+    if path.exists():
+        with path.open(newline="") as fh:
+            for r in csv.DictReader(fh):
+                if r["action"] not in ratings.REVIEW_ACTIONS:
+                    raise ValueError(f"{path.name}: unknown action {r['action']!r}")
+                out.setdefault(r["ticker"].strip().upper(), []).append(r)
+    return out
+
+
+def reassess_saved(report: dict, fresh_after: str | None, drop_before: str | None,
+                   review: list[dict] | None = None) -> None:
     """Re-read a saved report's records under today's rules (range wording, provisional
-    flags, drop floor); what the floor removes is listed in report["batch"]["dropped"]."""
+    flags, drop floor, reviewed corrections); what the floor removes is listed in
+    report["batch"]["dropped"]."""
     kept, dropped, summary = ratings.reassess(report["ratings"], fresh_after, drop_before,
-                                              (report.get("company") or {}).get("name"))
+                                              (report.get("company") or {}).get("name"), review)
     report["ratings"] = [r.model_dump() for r in kept]
     report["ratings_summary"] = [s.model_dump() for s in summary]
     report.setdefault("batch", {})["dropped"] = [f"{r.agency} {r.rating} ({r.date or 'undated'}, {r.url or 'no URL'})"
@@ -285,6 +304,9 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(args.pci_root).expanduser().resolve()
     token = pci_period(args.period)
+    review = load_review(token)
+    if review:
+        print(f"reviewed corrections: {sum(map(len, review.values()))} for {len(review)} companies", flush=True)
     wanted = [s.strip() for s in args.industries.split(",")] if args.industries else industries(root)
     only = {t.strip().upper() for t in args.tickers.split(",")} if args.tickers else None
     out = Path(args.out) / token
@@ -308,8 +330,9 @@ def main(argv: list[str] | None = None) -> int:
         for company in companies:
             path = report_dir / f"{company['ticker']}.json"
             saved = json.loads(path.read_text()) if path.exists() and not args.refresh else None
+            checked = review.get(company["ticker"].upper())
             if saved is not None:
-                reassess_saved(saved, fresh_after, drop_before)
+                reassess_saved(saved, fresh_after, drop_before, checked)
             report = saved
             if saved is None or (not args.offline and needs_rerun(saved, args.max_tier, fresh_after, drop_before)):
                 report = None
@@ -334,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
                         report["batch"] = {"max_tier": args.max_tier, "pulled": pulled,
                                            "fresh_after": fresh_after, "drop_before": drop_before}
                         path.write_text(json.dumps(report, indent=1, ensure_ascii=False))
+                        reassess_saved(report, fresh_after, drop_before, checked)
                     except Exception as exc:  # one company's failure must not stop the batch
                         print(f"   {company['ticker']:6s} ERROR {exc}", flush=True)
                     if report is not None:

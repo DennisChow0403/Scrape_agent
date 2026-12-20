@@ -136,6 +136,40 @@ from its own 10-Q):
   short-term rating alone, does not count. Records of that agency dated on or
   before the withdrawal (or undated) are then set aside, and only a later action
   can fill the cell.
+  The quote often holds only the affirmation, so the URL counts too: Fitch's slug
+  carries the release title, and "fitch-affirms-walt-disney-at-a-withdraws-ratings"
+  or "fitch-affirms-withdraws-accenture-ratings" marks a withdrawal. The words after
+  "withdraws" must be empty (ratings, all) or name the rated entity; another
+  company's name or a debt issue (notes, short-term, CP) does not count.
+- Two more kinds of source are weak, found by opening every source page in December 2026:
+  - a rolling news list as the URL (`ratings.moodys.com/ratings-news` with no
+    article id): the entry scrolls off and the page no longer shows it;
+  - a credit agreement's pricing grid ("Pricing Level | Public Debt Rating ...
+    III | BBB / Baa2"): the levels set a loan margin and are not the company's
+    rating;
+- One source fixes the class: the CDS tables in Moody's Weekly Market Outlook
+  print each issuer's "Senior Ratings", so a record from them is senior unsecured
+  even when the agent called it the issuer rating.
+- **Reviewed corrections.** `data/ratings_review/<period>.csv` holds what was found
+  by opening the source pages: one row per record (ticker, agency, rating_class,
+  rating, url) with an `action`, a `value`, a `reason` and the date `checked`.
+  Every run applies it (`--offline` included), matching records on agency, class,
+  symbol and URL:
+  - `drop` makes the record weak (the page does not show the rating, or a Moody's
+    sign-in page whose title names another entity);
+  - `entity` says whose rating it is when the page gives it to a subsidiary
+    (Dow Chemical, not Dow Inc.), so it is no longer the company's own;
+  - `class` corrects the rating class;
+  - `date` gives the date the page shows (a 10-Q's filing date rather than its
+    quarter end, or a date the record left blank);
+  - `rating` gives the symbol the page shows, and its `reason` quotes the page
+    and becomes the record's evidence.
+  The 2026q3 file comes from a check of all 968 rows of the ratings_all files on
+  2026-12-19, and from Moody's pages behind a sign-in that were opened by hand on
+  2026-12-20 (29 more were accepted on their press-release titles, which name the
+  company, rating and class). The hand-checked rows, with each page's text, are
+  kept in `output/pci_ratings_draft/<period>/verify/manual_review_<period>.csv`.
+  That file stays out of git, since the pages are Moody's content.
   A record whose only flaw is the missing symbol may borrow the quote of a
   sibling record from the same agency, if that sibling rates the parent and its
   quote names the rating kind (S&P's "Issuer Credit Rating AA+/Stable/A-1+" is

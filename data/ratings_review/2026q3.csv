@@ -1,0 +1,110 @@
+ticker,agency,rating_class,rating,url,action,value,reason,checked
+LIN,S&P,senior_unsecured,A,https://assets.linde.com/-/media/global/corporate/corporate/documents/investors/credit-investors/sp-rating-report.pdf,drop,,"the cited S&P tear sheet shows only the issuer rating (A/Stable/A-1), no senior unsecured rating",2026-12-19
+PRU,S&P,senior_unsecured,A,https://www.sec.gov/Archives/edgar/data/1137774/000113777426000221/pru-20260930.htm,drop,,the cited 10-Q only describes outlook changes and prints no rating symbol,2026-12-19
+PRU,Moody's,senior_unsecured,A3,https://www.sec.gov/Archives/edgar/data/1137774/000113777426000221/pru-20260930.htm,drop,,the cited 10-Q only describes outlook changes and prints no rating symbol,2026-12-19
+PRU,Fitch,senior_unsecured,A-,https://www.sec.gov/Archives/edgar/data/1137774/000113777426000221/pru-20260930.htm,drop,,the cited 10-Q only describes outlook changes and prints no rating symbol,2026-12-19
+WM,S&P,senior_unsecured,A-,https://www.spglobal.com/ratings/en/regulatory/article/-/view/type/HTML/id/3521690,drop,,the page gives A- only as the issuer credit rating; no senior unsecured rating is stated,2026-12-19
+VFC,S&P,senior_unsecured,BB,https://www.spglobal.com/ratings/en/regulatory/article/-/view/type/HTML/id/3623737,drop,,the page gives BB only as the issuer credit rating; the quoted senior unsecured row is not on it,2026-12-19
+PAG,Moody's,issuer_long_term,Ba1,https://www.moodys.com/ja/researchandratings/region/north-america/idaho/03F014/00500000E007,drop,,the cited Moody's listing page is a rolling list and no longer shows this entry,2026-12-19
+DTE,Moody's,senior_unsecured,Baa2,https://www.moodys.com/research/Moodys-Ratings-changes-DTE-Electrics-outlook-to-negative-affirms-A2--PR_521016?lang=zh-cn&cy=chn,drop,,"the page is behind Moody's sign-in, and its title is about DTE Electric at A2, not DTE Energy",2026-12-19
+CMS,Moody's,issuer_long_term,Baa2,https://www.moodys.com/research/Moodys-Ratings-changes-Consumers-Energys-outlook-to-negative-affirms-A1--PR_521020?lang=en&cy=us,drop,,"the page is behind Moody's sign-in, and its title is about Consumers Energy at A1, not CMS Energy",2026-12-19
+LYV,Moody's,issuer_long_term,Ba2,https://www.moodys.com/research/Moodys-Ratings-assigns-Ba2-to-Live-Nations-proposed-Senior-Unsecured--PR_530609?lang=zh-cn&cy=chn,drop,,"the page is behind Moody's sign-in, and its title gives Ba2 to proposed senior unsecured notes, not the CFR",2026-12-19
+RYCEY,S&P,senior_unsecured,A-,https://www.spglobal.com/ratings/en/regulatory/article/-/view/type/HTML/id/3625264,entity,Rolls-Royce PLC,"the ratings list puts the senior unsecured A- on Rolls-Royce PLC, the debt-issuing subsidiary",2026-12-19
+RYCEY,Moody's,issuer_long_term,A3,https://www.moodys.com/credit-ratings/Rolls-Royce-plc-credit-rating-651380,entity,Rolls-Royce plc,"the cited Moody's page is Rolls-Royce plc's rating page (behind sign-in), not Rolls-Royce Holdings'",2026-12-19
+PSKY,Fitch,short_term,B,https://www.fitchratings.com/research/corporate-finance/fitch-downgrades-paramount-skydance-warner-bros-to-bb-after-acquisition-close-05-10-2026,entity,Paramount Global,Fitch's rating table lists the Short-Term IDR 'B' only under Paramount Global and Discovery Communications,2026-12-19
+DOW,S&P,issuer_long_term,BBB-,https://www.spglobal.com/ratings/en/regulatory/article/-/view/type/HTML/id/3518877,entity,The Dow Chemical Company,S&P's ratings list gives the issuer credit rating to Dow Chemical Co. (The); Dow Inc. is not listed,2026-12-19
+AON,Fitch,short_term,F2,https://www.fitchratings.com/research/corporate-finance/fitch-resolves-rating-watch-affirms-aon-idrs-at-bbb-after-usi-acquisition-outlook-negative-20-11-2026,entity,Aon Corporation,"Fitch's rating table lists the ST IDR/CP F2 under Aon Global Holdings plc and Aon Corporation, not Aon plc",2026-12-19
+AON,Fitch,short_term,F2,https://www.fitchratings.com/research/corporate-finance/fitch-places-aon-idrs-on-rating-watch-negative-following-usi-acquisition-affirms-s-t-ratings-01-09-2026,entity,Aon Global Holdings plc,"Fitch's rating table lists the ST IDR F2 under Aon Global Holdings plc, not Aon plc",2026-12-19
+ACN,S&P,short_term,A-1+,https://www.spglobal.com/ratings/en/regulatory/article/-/view/type/HTML/id/3259498,entity,Accenture financing subsidiaries (CP),"the A-1+ is on the financing subsidiaries' commercial paper, not on Accenture plc",2026-12-19
+CNA,S&P,issuer_long_term,A-,https://www.sec.gov/Archives/edgar/data/21175/000002117526000011/cna-20251231.htm#i502b8630e78d458c80622a65cee8b7b0_133,class,senior_unsecured,the 10-K table puts A- in the 'Senior Debt Ratings' column; no S&P issuer rating is given,2026-12-19
+LIN,S&P,issuer_long_term,A,https://assets.linde.com/-/media/global/corporate/corporate/documents/investors/credit-investors/sp-rating-report.pdf,date,2026-12-04,the date the page shows,2026-12-19
+LIN,S&P,short_term,A-1,https://assets.linde.com/-/media/global/corporate/corporate/documents/investors/credit-investors/sp-rating-report.pdf,date,2026-12-04,the date the page shows,2026-12-19
+UNP,S&P,senior_unsecured,A-,https://investor.unionpacific.com/static-files/a69c2c29-3c25-400b-984d-7de0d07d4e1b,date,2023-02-13,the date the page shows,2026-12-19
+UNP,Moody's,senior_unsecured,A3,https://investor.unionpacific.com/static-files/a69c2c29-3c25-400b-984d-7de0d07d4e1b,date,2023-02-13,the date the page shows,2026-12-19
+TFC,S&P,senior_unsecured,A-,https://ir.truist.com/credit-ratings,date,2026-11-10,the date the page shows,2026-12-19
+TFC,S&P,short_term,A-2,https://ir.truist.com/credit-ratings,date,2026-11-10,the date the page shows,2026-12-19
+TFC,Moody's,senior_unsecured,Baa1,https://ir.truist.com/credit-ratings,date,2026-11-10,the date the page shows,2026-12-19
+AD,Moody's,senior_unsecured,Baa1,https://newsroom.aholddelhaize.com/ahold-delhaize-successfully-priced-a-7-year-EUR500-million-senior-bond-issue/,date,2020-03-26,the date the page shows,2026-12-19
+BAC,S&P,senior_unsecured,A-,https://www.sec.gov/Archives/edgar/data/70858/000007085826000548/bac-20260930.htm,date,2026-10-30,the date the page shows,2026-12-19
+BAC,S&P,short_term,A-2,https://www.sec.gov/Archives/edgar/data/70858/000007085826000548/bac-20260930.htm,date,2026-10-30,the date the page shows,2026-12-19
+BAC,Moody's,senior_unsecured,A1,https://www.sec.gov/Archives/edgar/data/70858/000007085826000548/bac-20260930.htm,date,2026-10-30,the date the page shows,2026-12-19
+BAC,Moody's,short_term,P-1,https://www.sec.gov/Archives/edgar/data/70858/000007085826000548/bac-20260930.htm,date,2026-10-30,the date the page shows,2026-12-19
+BAC,Fitch,senior_unsecured,AA-,https://www.sec.gov/Archives/edgar/data/70858/000007085826000548/bac-20260930.htm,date,2026-10-30,the date the page shows,2026-12-19
+BAC,Fitch,short_term,F1+,https://www.sec.gov/Archives/edgar/data/70858/000007085826000548/bac-20260930.htm,date,2026-10-30,the date the page shows,2026-12-19
+FBIN,S&P,issuer_long_term,BBB,https://www.spglobal.com/ratings/en/regulatory/article/-/view/sourceId/37291,date,2025-07-21,the date the page shows,2026-12-19
+FBIN,S&P,short_term,A-2,https://www.spglobal.com/ratings/en/regulatory/article/-/view/sourceId/37291,date,2025-07-21,the date the page shows,2026-12-19
+SHW,S&P,issuer_long_term,BBB,https://www.spglobal.com/ratings/en/regulatory/article/-/view/sourceId/37291,date,2025-07-21,the date the page shows,2026-12-19
+BALL,S&P,issuer_long_term,BB+,https://cbonds.com/news/3810867/,date,2026-02-26,the date the page shows,2026-12-19
+FBIN,Moody's,short_term,P-3,https://finance.yahoo.com/news/fortune-brands-home-security-inc-163506297.html,date,2022-03-22,the date the page shows,2026-12-19
+BKR,Moody's,issuer_long_term,A3,https://investors.bakerhughes.com/files/doc_financials/2024/Q2/Second-Quarter-2024-Earnings-Call-Presentation.pdf,date,2024-07-26,the date the page shows,2026-12-19
+BALL,Moody's,senior_unsecured,Ba1,https://investors.ball.com/sec-filings/all-sec-filings/content/0001104659-25-047295/tm2514035d8_fwp.htm,date,2025-05-12,the date the page shows,2026-12-19
+DTE,Moody's,issuer_long_term,Baa2,https://ma.moodys.com/rs/961-KCJ-308/images/Sector%20In-Depth%20-%20Electric-Utilities-and-Power-Generators-US%20-%2002Dec20.pdf,date,2020-12-02,the date the page shows,2026-12-19
+CMS,S&P,senior_unsecured,BBB,https://www.cmsenergy.com/files/content_files/CMS-Energy-Third-Quarter-2026-Results-_-Outlook.pdf,date,2026-10-27,the date the page shows,2026-12-19
+CMS,S&P,subordinated,BBB-,https://www.cmsenergy.com/files/content_files/CMS-Energy-Third-Quarter-2026-Results-_-Outlook.pdf,date,2026-10-27,the date the page shows,2026-12-19
+CMS,Moody's,senior_unsecured,Baa2,https://www.cmsenergy.com/files/content_files/CMS-Energy-Third-Quarter-2026-Results-_-Outlook.pdf,date,2026-10-27,the date the page shows,2026-12-19
+CMS,Moody's,subordinated,Baa3,https://www.cmsenergy.com/files/content_files/CMS-Energy-Third-Quarter-2026-Results-_-Outlook.pdf,date,2026-10-27,the date the page shows,2026-12-19
+CMS,Fitch,subordinated,BB+,https://www.cmsenergy.com/files/content_files/CMS-Energy-Third-Quarter-2026-Results-_-Outlook.pdf,date,2026-10-27,the date the page shows,2026-12-19
+CNA,Moody's,senior_unsecured,Baa2,https://www.sec.gov/Archives/edgar/data/21175/000002117526000011/cna-20251231.htm#i502b8630e78d458c80622a65cee8b7b0_133,date,2025-12-31,the date the page shows,2026-12-19
+HWM,S&P,issuer_long_term,BBB+,https://www.sec.gov/Archives/edgar/data/4281/000000428126000036/hwm-20260930.htm,date,2026-10-29,the date the page shows,2026-12-19
+HWM,S&P,short_term,A-2,https://www.sec.gov/Archives/edgar/data/4281/000000428126000036/hwm-20260930.htm,date,2026-10-29,the date the page shows,2026-12-19
+HWM,Moody's,issuer_long_term,Baa1,https://www.sec.gov/Archives/edgar/data/4281/000000428126000036/hwm-20260930.htm,date,2026-10-29,the date the page shows,2026-12-19
+HWM,Moody's,short_term,P-2,https://www.sec.gov/Archives/edgar/data/4281/000000428126000036/hwm-20260930.htm,date,2026-10-29,the date the page shows,2026-12-19
+HWM,Fitch,issuer_long_term,A-,https://www.sec.gov/Archives/edgar/data/4281/000000428126000036/hwm-20260930.htm,date,2026-10-29,the date the page shows,2026-12-19
+HWM,Fitch,short_term,F1,https://www.sec.gov/Archives/edgar/data/4281/000000428126000036/hwm-20260930.htm,date,2026-10-29,the date the page shows,2026-12-19
+EXE,Fitch,senior_unsecured,BBB,https://www.sec.gov/Archives/edgar/data/895126/000089512626000068/exe-20260930.htm#i8ecf396eb6c842e4af0d0cea2d15eebb_103,date,2026-05-06,the date the page shows,2026-12-19
+SHEL,Moody's,issuer_long_term,Aa2,https://www.shell.com/investors/debt-information/credit-ratings.html,date,2026-08-04,the date the page shows,2026-12-19
+SHEL,Moody's,short_term,P-1,https://www.shell.com/investors/debt-information/credit-ratings.html,date,2026-08-04,the date the page shows,2026-12-19
+ACN,S&P,short_term,A-1+,https://www.spglobal.com/ratings/en/regulatory/article/-/view/type/HTML/id/3259498,date,2024-10-01,the date the page shows,2026-12-19
+ATD,S&P,senior_unsecured,BBB+,https://corporate.couche-tard.com/image/2027+-+Q2+Quarterly+Report+-+EN.pdf,date,2026-10-11,the date the page shows,2026-12-19
+ATD,Moody's,senior_unsecured,Baa1,https://corporate.couche-tard.com/image/2027+-+Q2+Quarterly+Report+-+EN.pdf,date,2026-10-11,the date the page shows,2026-12-19
+WM,Moody's,senior_unsecured,Baa1,https://investors.wm.com/news-releases/news-release-details/wm-announces-pricing-125-billion-senior-notes/,date,2023-02-08,the date the page shows,2026-12-19
+LDOS,S&P,senior_unsecured,BBB,https://investors.leidos.com/static-files/aee3040a-6f5b-4d70-bf65-2783a95789a2,date,2026-02-19,the date the page shows,2026-12-19
+LMT,Moody's,issuer_long_term,A2,https://investors.lockheedmartin.com/static-files/e29f3f66-d948-4df3-913a-012c2df59d82,date,2025-12-31,the date the page shows,2026-12-19
+DE,S&P,senior_unsecured,A,https://www.sec.gov/Archives/edgar/data/315189/000110465926102213/de-20260802x10q.htm,date,2026-08-27,the date the page shows,2026-12-19
+DE,S&P,short_term,A-1,https://www.sec.gov/Archives/edgar/data/315189/000110465926102213/de-20260802x10q.htm,date,2026-08-27,the date the page shows,2026-12-19
+DE,Moody's,senior_unsecured,A1,https://www.sec.gov/Archives/edgar/data/315189/000110465926102213/de-20260802x10q.htm,date,2026-08-27,the date the page shows,2026-12-19
+DE,Moody's,short_term,P-1,https://www.sec.gov/Archives/edgar/data/315189/000110465926102213/de-20260802x10q.htm,date,2026-08-27,the date the page shows,2026-12-19
+DE,Fitch,senior_unsecured,A+,https://www.sec.gov/Archives/edgar/data/315189/000110465926102213/de-20260802x10q.htm,date,2026-08-27,the date the page shows,2026-12-19
+DE,Fitch,short_term,F1,https://www.sec.gov/Archives/edgar/data/315189/000110465926102213/de-20260802x10q.htm,date,2026-08-27,the date the page shows,2026-12-19
+OZK,Moody's,senior_unsecured,Baa3,https://ma.moodys.com/rs/961-KCJ-308/images/US%202024%20BSO.pdf?version=0,date,2024-03-07,the date the page shows,2026-12-19
+OZK,Moody's,short_term,P-2,https://ma.moodys.com/rs/961-KCJ-308/images/US%202024%20BSO.pdf?version=0,date,2024-03-07,the date the page shows,2026-12-19
+KEX,Moody's,senior_unsecured,Baa2,https://www.investing.com/news/stock-market-news/kirby-corporations-credit-rating-lifted-to-baa2-by-moodys-ratings-93CH-4005043,date,2025-04-25,the date the page shows,2026-12-19
+SHW,S&P,senior_unsecured,BBB,https://www.sec.gov/Archives/edgar/data/89800/000119312525168111/d930230dfwp.htm,date,2025-07-29,the date the page shows,2026-12-19
+SHW,Moody's,senior_unsecured,Baa2,https://www.sec.gov/Archives/edgar/data/89800/000119312525168111/d930230dfwp.htm,date,2025-07-29,the date the page shows,2026-12-19
+CMI,S&P,senior_unsecured,A,https://investor.cummins.com/sec-filings/annual-reports/content/0000026172-26-000037/cmi-20260930.htm,date,2026-11-05,the date the page shows,2026-12-19
+CMI,S&P,short_term,A-1,https://investor.cummins.com/sec-filings/annual-reports/content/0000026172-26-000037/cmi-20260930.htm,date,2026-11-05,the date the page shows,2026-12-19
+CMI,Moody's,senior_unsecured,A2,https://investor.cummins.com/sec-filings/annual-reports/content/0000026172-26-000037/cmi-20260930.htm,date,2026-11-05,the date the page shows,2026-12-19
+CMI,Moody's,short_term,P-1,https://investor.cummins.com/sec-filings/annual-reports/content/0000026172-26-000037/cmi-20260930.htm,date,2026-11-05,the date the page shows,2026-12-19
+PR,Moody's,issuer_long_term,Baa3,https://permianres.com/permian-resources-announces-strong-first-quarter-2026-results-and-increased-full-year-guidance/,date,2026-05-06,the date the page shows,2026-12-19
+WM,S&P,short_term,A-2,https://www.spglobal.com/ratings/en/regulatory/article/-/view/sourceId/13134308,date,2024-06-04,the date the page shows,2026-12-19
+LIN,Moody's,senior_unsecured,A2,https://assets.linde.com/-/media/global/corporate/corporate/documents/investors/credit-investors/moodys_credit_opinion-linde-plc.pdf,date,2026-03-12,the date the page shows,2026-12-19
+ITT,Moody's,short_term,P-2,https://investors.itt.com/news-releases/news-release-details/itt-maintains-investment-grade-ratings-stable-outlook-following,date,2025-12-16,the date the page shows,2026-12-19
+AAPL,Moody's,issuer_long_term,Aaa,https://ratings.moodys.com/ratings-news/478244,date,2026-11-30,the date the page shows,2026-12-19
+DUK,Moody's,issuer_long_term,Baa2,https://www.duke-energy.com/-/media/pdfs/our-company/investors/credit-ratings/moodysdecorpopinion.pdf?rev=27cbc548fc144a00ac09906b022b5f61,date,2026-05-22,the date the page shows,2026-12-19
+DUK,Moody's,senior_unsecured,Baa2,https://www.duke-energy.com/-/media/pdfs/our-company/investors/credit-ratings/moodysdecorpopinion.pdf?rev=27cbc548fc144a00ac09906b022b5f61,date,2026-05-22,the date the page shows,2026-12-19
+DUK,Moody's,subordinated,Baa3,https://www.duke-energy.com/-/media/pdfs/our-company/investors/credit-ratings/moodysdecorpopinion.pdf?rev=27cbc548fc144a00ac09906b022b5f61,date,2026-05-22,the date the page shows,2026-12-19
+DUK,Moody's,short_term,P-2,https://www.duke-energy.com/-/media/pdfs/our-company/investors/credit-ratings/moodysdecorpopinion.pdf?rev=27cbc548fc144a00ac09906b022b5f61,date,2026-05-22,the date the page shows,2026-12-19
+AX,Moody's,issuer_long_term,Baa3,https://finance.yahoo.com/news/axos-financial-inc-moodys-announces-172906099.html,date,2022-01-14,the date the page shows,2026-12-19
+DG,S&P,senior_unsecured,BBB,https://investor.dollargeneral.com/media/document/26a0fa03-a495-4694-a0c0-8474e86f94b6/assets/e289f5a3-58cc-4763-8d7b-4ce90519bc22.pdf?disposition=inline,date,2026-06-02,the date the page shows,2026-12-19
+DG,S&P,short_term,A-2,https://investor.dollargeneral.com/media/document/26a0fa03-a495-4694-a0c0-8474e86f94b6/assets/e289f5a3-58cc-4763-8d7b-4ce90519bc22.pdf?disposition=inline,date,2026-06-02,the date the page shows,2026-12-19
+DG,Moody's,senior_unsecured,Baa3,https://investor.dollargeneral.com/media/document/26a0fa03-a495-4694-a0c0-8474e86f94b6/assets/e289f5a3-58cc-4763-8d7b-4ce90519bc22.pdf?disposition=inline,date,2026-06-02,the date the page shows,2026-12-19
+DG,Moody's,short_term,P-3,https://investor.dollargeneral.com/media/document/26a0fa03-a495-4694-a0c0-8474e86f94b6/assets/e289f5a3-58cc-4763-8d7b-4ce90519bc22.pdf?disposition=inline,date,2026-06-02,the date the page shows,2026-12-19
+NOC,Moody's,senior_unsecured,Baa2,https://investor.northropgrumman.com/node/36991/html,date,2020-03-19,the date the page shows,2026-12-19
+WM,Moody's,issuer_long_term,A3,https://www.moodys.com/web/en/us/insights/resources/weekly-market-outlook-first-quarter-gdp-comes-in-soft.pdf,date,2024-04-24,the date the page shows,2026-12-19
+KTB,Moody's,issuer_long_term,Ba3,https://www.moodys.com/research/Moodys-Ratings-announces-completion-of-a-periodic-review-of-ratings--PR_528783?lang=zh-cn&cy=chn,rating,Ba2,"page opened by hand: Moody's periodic review, 27 Aug 2026: ""Kontoor's Ba2 CFR reflects the iconic nature of the Wrangler brand""",2026-12-20
+TPR,Moody's,senior_unsecured,Baa2,https://www.moodys.com/research/Moodys-Ratings-announces-completion-of-a-periodic-review-of-ratings-Announcement-of-Periodic-Review--PR_490078,drop,,"page opened by hand: the cited page is a periodic review of Shoko Chukin Bank, not Tapestry",2026-12-20
+KR,Moody's,senior_unsecured,Baa1,https://www.moodys.com/research/Moodys-Ratings-changes-Krogers-outlook-to-stable-from-negative-affirms-Baa1--PR_000000,drop,,page opened by hand: the cited URL does not exist (page not found; its PR id is 000000),2026-12-20
+GD,Moody's,issuer_long_term,A1,https://www.moodys.com/credit-ratings/General-Dynamics-Corporation-credit-rating-312600,class,senior_unsecured,page opened by hand: Moody's issuer page gives the long-term rating as Senior Unsecured A1 (30 Mar 2026); there is no issuer rating,2026-12-20
+GD,Moody's,issuer_long_term,A1,https://www.moodys.com/credit-ratings/General-Dynamics-Corporation-credit-rating-312600,date,2026-03-30,"page opened by hand: Moody's issuer page: Senior Unsecured A1, 30 Mar 2026",2026-12-20
+ET,Moody's,senior_unsecured,Baa2,https://www.moodys.com/credit-ratings/Energy-Transfer-LP-credit-rating-814975756?cy=centraleur,class,issuer_long_term,"page opened by hand: Moody's issuer page gives LT Issuer Rating Baa2 (28 Jun 2024), not a senior unsecured rating",2026-12-20
+ET,Moody's,senior_unsecured,Baa2,https://www.moodys.com/credit-ratings/Energy-Transfer-LP-credit-rating-814975756?cy=centraleur,date,2026-04-28,page opened by hand: Moody's issuer page: LT Issuer Rating Baa2; periodic review 28 Apr 2026,2026-12-20
+ABG,Moody's,issuer_long_term,Ba2,https://www.moodys.com/credit-ratings/Asbury-Automotive-Group-Inc-credit-rating-600065108,date,2026-07-27,page opened by hand: Moody's issuer page: LT CFR Ba2 (09 Sep 2024); periodic review 27 Jul 2026,2026-12-20
+RRC,Moody's,issuer_long_term,Ba1,https://moodys.com/credit-ratings/Range-Resources-Corporation-credit-rating-600022588/summary,date,2026-10-27,"page opened by hand: Moody's issuer page: LT CFR Ba1, placed on review for upgrade 27 Oct 2026",2026-12-20
+AD,Moody's,issuer_long_term,Baa1,https://www.moodys.com/credit-ratings/Koninklijke-Ahold-Delhaize-NV-credit-rating-600010093,date,2026-12-15,"page opened by hand: Moody's issuer page: LT Issuer Rating Baa1, 15 Dec 2026",2026-12-20
+OC,Moody's,senior_unsecured,Baa1,https://www.moodys.com/zh-cn/credit-ratings/Owens-Corning-credit-rating-582000,date,2026-11-18,page opened by hand: Moody's page: periodic review 18 Nov 2026; credit opinion 24 Nov 2026 'Owens Corning (Baa1 stable)',2026-12-20
+SSP,Moody's,issuer_long_term,B3,https://www.moodys.com/research/Scripps-EW-Company-The-Update-to-credit-analysis-Credit-Opinion--PBC_1489164,rating,Caa1,"page opened by hand: Moody's issuer page for Scripps (E.W.) Company (The): LT Corporate Family Ratings Caa1, 28 Jul 2025, outlook stable",2026-12-20
+SSP,Moody's,issuer_long_term,B3,https://www.moodys.com/research/Scripps-EW-Company-The-Update-to-credit-analysis-Credit-Opinion--PBC_1489164,date,2025-07-28,"page opened by hand: Moody's issuer page: LT CFR Caa1, 28 Jul 2025",2026-12-20
+CSCO,Moody's,issuer_long_term,A1,https://www.moodys.com/credit-ratings/Cisco-Systems-Inc-credit-rating-600017852,class,senior_unsecured,page opened by hand: Moody's issuer page gives the long-term rating as Senior Unsecured A1 (21 Feb 2024); there is no issuer rating,2026-12-20
+CSCO,Moody's,issuer_long_term,A1,https://www.moodys.com/credit-ratings/Cisco-Systems-Inc-credit-rating-600017852,date,2026-11-02,page opened by hand: Moody's issuer page: Senior Unsecured A1; periodic review 02 Nov 2026,2026-12-20
+SON,Moody's,senior_unsecured,Baa3,https://www.moodys.com/credit-ratings/Sonoco-Products-Company-credit-rating-686525,date,2026-10-28,page opened by hand: Moody's issuer page: Senior Unsecured Baa3 (04 Dec 2024); periodic review 28 Oct 2026,2026-12-20
+RRC,Moody's,senior_unsecured,Ba2,https://moodys.com/credit-ratings/Range-Resources-Corporation-credit-rating-600022588/summary,drop,,"page opened by hand: not confirmed: Moody's issuer page shows only the CFR (Ba1), and no page seen shows a senior unsecured Ba2",2026-12-20
