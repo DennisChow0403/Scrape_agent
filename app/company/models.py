@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class Provenance(BaseModel):
     tier: int = Field(description="1 = SEC structured data ... 4 = open web")
     tier_name: str
-    method: str = Field(description="xbrl | xbrl_derived | xbrl_sum | sec_index | agent | derived")
+    method: str = Field(description="xbrl | xbrl_derived | xbrl_sum | sec_index | agent | term_sheet | derived")
     source_url: str | None = None
     detail: str | None = None
 

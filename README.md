@@ -41,7 +41,7 @@ what is still missing to the next level.
 | Level | Name | Financials | News | Ratings |
 | --- | --- | --- | --- | --- |
 | 1 | `sec_structured` | XBRL company facts (data.sec.gov), read by code | 8-K / 6-K filings in the window, titled from item codes | not available (SEC publishes no ratings data) |
-| 2 | `sec_document` | Firecrawl agent reads the period's 10-Q/10-K/20-F, or the 6-K exhibits of a 20-F/40-F filer, restricted to those URLs | not used | EDGAR full-text search finds filings naming a rating agency; the agent reads up to three of them |
+| 2 | `sec_document` | Firecrawl agent reads the period's 10-Q/10-K/20-F, or the 6-K exhibits of a 20-F/40-F filer, restricted to those URLs | not used | EDGAR full-text search finds filings naming a rating agency; the agent reads up to three of them. After level 3, code reads the company's pricing term sheets (FWP, free) for agencies still missing |
 | 3 | `official_web` | agent, limited to the issuer's IR site and regulators/exchanges | agent, company press releases only | agent, rating agency releases and the company's credit ratings page; one targeted retry for agencies still missing |
 | 4 | `open_web` | Seeking Alpha statements first (free), then the agent for what they lack | Seeking Alpha news first (free), then the agent, established news outlets | agent, news coverage of rating actions; only if levels 2 and 3 found no agency at all |
 

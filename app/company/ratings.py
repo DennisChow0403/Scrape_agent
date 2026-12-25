@@ -12,7 +12,12 @@ is what the company says about its own ratings:
                     the missing ones and their own sites (a single run can miss an agency).
   4 open_web        news coverage of rating actions, only if levels 2 and 3 found no
                     agency at all; an agency still missing after the retry is taken as
-                    not rating the company.
+                    not rating the company, unless a term sheet names it (below).
+
+Once level 3 has run, an agency still missing is looked up in the company's own pricing
+term sheets (SEC form FWP) of the past year, read by code at no cost (`term_sheets`).
+They give the expected rating of new senior notes, so they only fill a gap: read first,
+they would end the search before the agencies' own issuer ratings are found.
 
 Each record says who is rated (`rated_entity`, `entity_role`) and what is rated
 (`rating_class`). Code then grades the evidence: a record is weak when its URL is a
@@ -46,7 +51,9 @@ import re
 from datetime import date, timedelta
 from urllib.parse import urlparse
 
-from app.company import rating_scale
+from bs4 import BeautifulSoup
+
+from app.company import rating_scale, term_sheets
 from app.company.ladder import Context, parse_date
 from app.company.models import RatingItem, RatingSummary
 from app.company.sec import norm_name
@@ -121,7 +128,21 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
             + ")" if dropped else None]))
         ctx.record(SECTION, tier, status, found=newly, message=msg or None, result=result)
 
-    level3_ran = False
+    def from_term_sheets() -> None:
+        missing = targets - long_covered()
+        if not missing or not level3_ran or ctx.cid is None:
+            return
+        before = long_covered()
+        sheets = _term_sheets(ctx, window_end)
+        for filing in sheets:
+            for item in _sheet_items(ctx, filing, targets - long_covered(), window_end):
+                items.append(item)
+        newly = sorted(long_covered() - before)
+        ctx.record(SECTION, 2, "ok" if newly and targets <= long_covered() else ("partial" if newly else "empty"),
+                   found=newly, message=f"{len(sheets)} pricing term sheet(s) (FWP) read for "
+                                        f"{', '.join(sorted(missing))}")
+
+    level3_ran = sheets_read = False
     for tier, retry in ((2, False), (3, False), (3, True), (4, False)):
         if targets <= covered() or not ctx.allows(tier):
             break
@@ -137,6 +158,11 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
                 absorb(3, result, note=f"targeted retry for {', '.join(missing)}")
             continue
         if tier == 4 and long_covered():
+            from_term_sheets()
+            sheets_read = True
+            missing = sorted(targets - covered())
+            if not missing:
+                break
             # Agencies publish their own ratings. An agency still missing after a targeted look at
             # its own site most likely does not rate the company, and the open web only turns up
             # ratings of other entities (Tesla: 32 Fitch ABS tranche ratings, 65 credits).
@@ -162,6 +188,8 @@ def collect(ctx: Context) -> tuple[list[RatingItem], list[RatingSummary]]:
             continue
         level3_ran = level3_ran or tier == 3
         absorb(tier, result)
+    if not sheets_read:
+        from_term_sheets()
 
     items.sort(key=lambda r: (AGENCIES.index(r.agency), not r.is_parent, r.rating_class, r.date or "", r.provenance.tier))
     return items, summarize(items, ctx.company.name)
@@ -539,7 +567,16 @@ def _same_company(entity: str | None, company_name: str | None) -> bool:
 def _is_parent(role: str, entity: str | None, company_name: str, rating_class: str | None = None) -> bool:
     if role == "parent":
         return True
+    # The company asked for can itself be a subsidiary (7-Eleven, Inc. of Seven & i), and the agent
+    # then may label its own rating "subsidiary". Only the exact name counts here: norm_name drops
+    # "Holdings", so it would also match an operating company to its holding company.
+    if role == "subsidiary":
+        return bool(entity) and _plain(entity) == _plain(company_name)
     return role == "unknown" and _same_company(entity, company_name)
+
+
+def _plain(name: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", name.lower()).split())
 
 
 def own_note(r: RatingItem, company_name: str | None) -> bool:
@@ -844,6 +881,39 @@ def _fts_documents(ctx: Context, window_end) -> list[str]:
         if h["url"] not in urls:
             urls.append(h["url"])
     return urls[:3]
+
+
+MAX_TERM_SHEETS = 5
+
+
+def _term_sheets(ctx: Context, window_end: date) -> list:
+    """The company's newest pricing term sheets, filed at most a year before the period's end."""
+    floor = ctx.period.end - timedelta(days=ISSUER_GRACE_DAYS)
+    sheets = [f for f in ctx.filings if f.form == "FWP" and floor <= f.filing_date <= window_end]
+    return sorted(sheets, key=lambda f: f.filing_date, reverse=True)[:MAX_TERM_SHEETS]
+
+
+def _sheet_items(ctx: Context, filing, agencies: set[str], window_end: date) -> list[RatingItem]:
+    """The `agencies`' ratings of the company's own senior notes in one term sheet, as records."""
+    if not agencies:
+        return []
+    html = ctx.sec._get(filing.url, as_json=False, ttl=30 * 86400)
+    text = BeautifulSoup(html or "", "html.parser").get_text(" ")
+    if not (term_sheets.issued_by(text, ctx.company.name) and term_sheets.plain_senior(text)):
+        return []
+    out = []
+    for r in term_sheets.read_ratings(text):
+        if r.agency not in agencies:
+            continue
+        item = to_item(ctx, 2, {
+            "agency": r.agency, "rating": r.rating, "rating_class": "senior_unsecured",
+            "rating_type": "expected rating of new senior notes", "rated_entity": ctx.company.name,
+            "entity_role": "debt_issue", "outlook": r.outlook, "action": "stated",
+            "date": filing.filing_date.isoformat(), "source_url": filing.url, "evidence": r.evidence}, window_end)
+        if item is not None:
+            item.provenance = ctx.provenance(2, "term_sheet", filing.url, "pricing term sheet (FWP), read by code")
+            out.append(item)
+    return out
 
 
 SCHEMA = {
