@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class Provenance(BaseModel):
     tier: int = Field(description="1 = SEC structured data ... 4 = open web")
     tier_name: str
-    method: str = Field(description="xbrl | xbrl_derived | xbrl_sum | sec_index | agent | term_sheet | derived")
+    method: str = Field(description="xbrl | xbrl_derived | xbrl_sum | sec_index | agent | term_sheet | review | derived")
     source_url: str | None = None
     detail: str | None = None
 
@@ -43,7 +43,8 @@ class RatingItem(BaseModel):
                                                    "subordinated | short_term | other")
     rating_type: str | None = Field(None, description="what is rated, in the source's own words")
     rated_entity: str | None = Field(None, description="legal name of the rated entity as stated")
-    entity_role: str = Field("unknown", description="parent | subsidiary | debt_issue | unknown")
+    entity_role: str = Field("unknown", description="parent | subsidiary | debt_issue | unknown; "
+                                                    "debt_issuer when a review names a stand-in")
     is_parent: bool = Field(False, description="parent company rating (role, or name match when role is unknown)")
     outlook: str | None = None
     action: str | None = None

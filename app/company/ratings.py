@@ -54,8 +54,8 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
 from app.company import rating_scale, term_sheets
-from app.company.ladder import Context, parse_date
-from app.company.models import RatingItem, RatingSummary
+from app.company.ladder import TIER_NAMES, Context, parse_date
+from app.company.models import Provenance, RatingItem, RatingSummary
 from app.company.sec import norm_name
 
 SECTION = "ratings"
@@ -622,10 +622,15 @@ def _lead_word(name: str) -> str | None:
     return next((w for w in words if len(w) >= 3 and w not in _GENERIC_LEAD), None)
 
 
+STAND_IN = "debt_issuer"  # entity_role only a review gives: checked to be the group's debt issuer
+
+
 def debt_issuer(r: RatingItem, company_name: str | None) -> bool:
     """A strong long-term rating of the company's debt-issuing subsidiary, which stands in
     for the company when no rating of the company itself is found. Short-term ratings of
-    subsidiaries never stand in."""
+    subsidiaries never stand in. A reviewer may name the stand-in outright (role STAND_IN)."""
+    if r.entity_role == STAND_IN:
+        return r.evidence_strength == "strong" and r.rating_class in COVERING_CLASSES
     if not company_name or r.is_parent or r.evidence_strength != "strong" or not r.rated_entity \
             or _same_company(r.rated_entity, company_name) or r.rating_class not in COVERING_CLASSES:
         return False
@@ -662,7 +667,8 @@ def counts_short(r: RatingItem) -> bool:
     return r.evidence_strength == "strong" and r.is_parent and r.rating_class == "short_term"
 
 
-REVIEW_ACTIONS = ("drop", "entity", "class", "date", "rating")
+REVIEW_ACTIONS = ("drop", "entity", "class", "date", "rating", "outlook", "stand_in")
+ADDED_BASIS = {"parent": "parent", "own_note": "debt_issue", "debt_issuer": STAND_IN}  # basis -> entity_role
 
 
 def review_key(agency: str, rating_class: str, rating: str, url: str | None) -> tuple:
@@ -672,7 +678,8 @@ def review_key(agency: str, rating_class: str, rating: str, url: str | None) -> 
 
 
 def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, company_name: str | None = None,
-             review: list[dict] | None = None) -> tuple[list[RatingItem], list[RatingItem], list[RatingSummary]]:
+             review: list[dict] | None = None, added: list[dict] | None = None,
+             ) -> tuple[list[RatingItem], list[RatingItem], list[RatingSummary]]:
     """Apply today's record rules to records saved by an earlier run: (kept, dropped, summary).
 
     Range wording is converted, grades and provisional reasons are recomputed, and what
@@ -684,7 +691,10 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, 
     `drop` makes the record weak, `entity` says whose rating it really is (a subsidiary's,
     so not the company's), `class` corrects the rating class, `date` gives the date the
     page shows, `rating` gives the symbol the page shows (its `reason` quotes the page and
-    becomes the record's evidence).
+    becomes the record's evidence), `outlook` gives the outlook, `stand_in` names the
+    subsidiary rated and says it is the company's debt issuer, so its rating may stand in.
+
+    `added` holds ratings a review found that the run did not (see `added_item`).
     """
     checks: dict[tuple, list[dict]] = {}
     for e in review or []:
@@ -706,6 +716,10 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, 
                 item.rating, item.evidence = e["value"], f"[checked {e['checked']}] {e['reason']}"
             elif e["action"] == "entity":
                 item.rated_entity, item.entity_role, item.is_parent = e["value"], "subsidiary", False
+            elif e["action"] == "stand_in":
+                item.rated_entity, item.entity_role, item.is_parent = e["value"], STAND_IN, False
+            elif e["action"] == "outlook":
+                item.outlook = e["value"]
         item.rating_class = source_class(item.url, item.rating_class)
         item.date = when.isoformat() if when else None
         if too_old(when, drop_before):
@@ -724,7 +738,31 @@ def reassess(raw: list[dict], fresh_after: str | None, drop_before: str | None, 
         item.evidence_strength = "weak" if item.weak_reasons else "strong"
         item.provisional = provisional_reasons(when, converted_from, fresh_after, unshown)
         kept.append(item)
+    for row in added or []:
+        item = added_item(row, fresh_after)
+        (dropped if too_old(parse_date(item.date), drop_before) else kept).append(item)
     return kept, dropped, summarize(kept, company_name)
+
+
+def added_item(row: dict, fresh_after: str | None) -> RatingItem:
+    """A record from data/ratings_review/<period>_added.csv.
+
+    A person read the source, so the record is strong without the quote and URL checks an
+    agent's record goes through. `action` "withdrawn" records that the agency no longer
+    rates the company, which sets aside its ratings dated on or before that day.
+    """
+    when, short = parse_date(row["rating_date"]), row["rating_class"] == "short_term"
+    rating = rating_scale.normalize_short(row["agency"], row["rating"]) if short else row["rating"]
+    weak = [WITHDRAWN] if row["action"] == "withdrawn" else []
+    return RatingItem(
+        agency=row["agency"], rating=rating, rating_class=row["rating_class"], rated_entity=row["rated_entity"],
+        entity_role=ADDED_BASIS[row["basis"]], is_parent=row["basis"] == "parent",
+        outlook=row["outlook"] or None, action=row["action"] or None, date=when.isoformat() if when else None,
+        score=None if short else rating_scale.score(row["agency"], rating),
+        url=row["url"], evidence=row["evidence"], evidence_strength="weak" if weak else "strong", weak_reasons=weak,
+        provisional=provisional_reasons(when, None, fresh_after),
+        provenance=Provenance(tier=int(row["tier"]), tier_name=TIER_NAMES[int(row["tier"])], method="review",
+                              source_url=row["url"], detail=f"checked {row['checked']}: {row['note']}"))
 
 
 ISSUER_GRACE_DAYS = 365  # agencies review a rating at least once a year

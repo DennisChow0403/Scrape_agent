@@ -158,13 +158,34 @@ def load_review(token: str) -> dict[str, list[dict]]:
     return out
 
 
+ADDED_FIELDS = ["ticker", "agency", "rating_class", "rating", "outlook", "action", "rating_date", "basis",
+                "rated_entity", "tier", "url", "evidence", "note", "checked"]
+
+
+def load_added(token: str) -> dict[str, list[dict]]:
+    """data/ratings_review/<period>_added.csv by ticker: ratings a review found that the run did not."""
+    path = REVIEW_DIR / f"{token}_added.csv"
+    out: dict[str, list[dict]] = {}
+    if path.exists():
+        with path.open(newline="") as fh:
+            for r in csv.DictReader(fh):
+                for field, allowed in (("agency", ratings.AGENCIES), ("rating_class", ratings.RATING_CLASSES),
+                                       ("action", ratings.ACTIONS), ("basis", ratings.ADDED_BASIS)):
+                    if r[field] not in allowed:
+                        raise ValueError(f"{path.name}: {r['ticker']}: unknown {field} {r[field]!r}")
+                if r["rating_date"]:
+                    date.fromisoformat(r["rating_date"])  # a typo must not read as undated
+                out.setdefault(r["ticker"].strip().upper(), []).append(r)
+    return out
+
+
 def reassess_saved(report: dict, fresh_after: str | None, drop_before: str | None,
-                   review: list[dict] | None = None) -> None:
+                   review: list[dict] | None = None, added: list[dict] | None = None) -> None:
     """Re-read a saved report's records under today's rules (range wording, provisional
-    flags, drop floor, reviewed corrections); what the floor removes is listed in
-    report["batch"]["dropped"]."""
+    flags, drop floor, reviewed corrections and additions); what the floor removes is
+    listed in report["batch"]["dropped"]."""
     kept, dropped, summary = ratings.reassess(report["ratings"], fresh_after, drop_before,
-                                              (report.get("company") or {}).get("name"), review)
+                                              (report.get("company") or {}).get("name"), review, added)
     report["ratings"] = [r.model_dump() for r in kept]
     report["ratings_summary"] = [s.model_dump() for s in summary]
     report.setdefault("batch", {})["dropped"] = [f"{r.agency} {r.rating} ({r.date or 'undated'}, {r.url or 'no URL'})"
@@ -304,9 +325,10 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(args.pci_root).expanduser().resolve()
     token = pci_period(args.period)
-    review = load_review(token)
-    if review:
-        print(f"reviewed corrections: {sum(map(len, review.values()))} for {len(review)} companies", flush=True)
+    review, added = load_review(token), load_added(token)
+    for what, rows in (("corrections", review), ("additions", added)):
+        if rows:
+            print(f"reviewed {what}: {sum(map(len, rows.values()))} for {len(rows)} companies", flush=True)
     wanted = [s.strip() for s in args.industries.split(",")] if args.industries else industries(root)
     only = {t.strip().upper() for t in args.tickers.split(",")} if args.tickers else None
     out = Path(args.out) / token
@@ -330,9 +352,9 @@ def main(argv: list[str] | None = None) -> int:
         for company in companies:
             path = report_dir / f"{company['ticker']}.json"
             saved = json.loads(path.read_text()) if path.exists() and not args.refresh else None
-            checked = review.get(company["ticker"].upper())
+            checked = review.get(company["ticker"].upper()), added.get(company["ticker"].upper())
             if saved is not None:
-                reassess_saved(saved, fresh_after, drop_before, checked)
+                reassess_saved(saved, fresh_after, drop_before, *checked)
             report = saved
             if saved is None or (not args.offline and needs_rerun(saved, args.max_tier, fresh_after, drop_before)):
                 report = None
@@ -357,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                         report["batch"] = {"max_tier": args.max_tier, "pulled": pulled,
                                            "fresh_after": fresh_after, "drop_before": drop_before}
                         path.write_text(json.dumps(report, indent=1, ensure_ascii=False))
-                        reassess_saved(report, fresh_after, drop_before, checked)
+                        reassess_saved(report, fresh_after, drop_before, *checked)
                     except Exception as exc:  # one company's failure must not stop the batch
                         print(f"   {company['ticker']:6s} ERROR {exc}", flush=True)
                     if report is not None:

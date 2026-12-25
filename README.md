@@ -163,13 +163,30 @@ from its own 10-Q):
   - `date` gives the date the page shows (a 10-Q's filing date rather than its
     quarter end, or a date the record left blank);
   - `rating` gives the symbol the page shows, and its `reason` quotes the page
-    and becomes the record's evidence.
-  The 2026q3 file comes from a check of all 968 rows of the ratings_all files on
+    and becomes the record's evidence;
+  - `outlook` gives the outlook the page shows;
+  - `stand_in` names the subsidiary rated and says it is the company's debt issuer,
+    so its rating stands in for the company's even when the quote alone does not
+    show that (Booz Allen Hamilton Inc. for Booz Allen Hamilton Holding Corp).
+
+  `data/ratings_review/<period>_added.csv` holds ratings a review found that the run
+  did not: a newer action, an agency the run missed, or a withdrawal (`action`
+  `withdrawn`, which sets aside the agency's ratings up to that day). A person read
+  the source, so these records are strong without the quote and URL checks. They
+  compete with the run's records by date as usual; `basis` is `parent`, `own_note`
+  or `debt_issuer`.
+
+  The 2026q3 corrections file comes from a check of all 968 rows of the ratings_all files on
   2026-12-19, and from Moody's pages behind a sign-in that were opened by hand on
   2026-12-20 (29 more were accepted on their press-release titles, which name the
   company, rating and class). The hand-checked rows, with each page's text, are
   kept in `output/pci_ratings_draft/<period>/verify/manual_review_<period>.csv`.
-  That file stays out of git, since the pages are Moody's content.
+  That file stays out of git, since the pages are Moody's content. The rows checked
+  on 2026-12-22 and 2026-12-23, here and in `2026q3_added.csv`, come from two rechecks
+  of older ratings made in pci-2026 (its commits 820cbe3 to 1be5a85); pci's
+  `recheck_status` and `recheck_note` columns stay there. pci keeps five rows here
+  left out: Fossil, Genesco and Solvay (no longer rated), Axos (withdrawn) and
+  Carlisle (upgraded to a level not stated).
   A record whose only flaw is the missing symbol may borrow the quote of a
   sibling record from the same agency, if that sibling rates the parent and its
   quote names the rating kind (S&P's "Issuer Credit Rating AA+/Stable/A-1+" is
