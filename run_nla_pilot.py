@@ -40,6 +40,26 @@ TENANTS = [
 
 OUT = Path("output/nla_pilot")
 
+# Checked by hand against the source pages; these cells replace what the agent returned
+CORRECTIONS = {
+    # The 10-Q gives Target's ratings (A / A2 as of 2026-10-31) but no outlooks. Issuer pages, read by hand
+    # on 2026-12-26: S&P A, stable, both dated 2014-03-28 (last review 2026-03-18); Moody's A2, stable, both
+    # dated 2023-03-29.
+    "Target": {"S&P outlook": "stable", "Moody's outlook": "stable"},
+    # Seven & i's page gives 7-Eleven's ratings (A- / Baa2 as of 2026-09-30) but no outlooks. Issuer pages,
+    # read by hand on 2026-12-26: S&P A-, stable, both dated 2025-07-29 (last review 2026-09-24); Moody's
+    # Baa2, negative, both dated 2025-05-12.
+    "7-Eleven": {"S&P outlook": "stable", "Moody's outlook": "negative"},
+    # The agent cited Moody's release of 2022-10-20 for "B2, stable", but that page says B3, negative.
+    # Moody's issuer page (it refuses automated access; read by hand on 2026-12-25) lists the corporate
+    # family rating as upgraded to B2, outlook stable, both on 2026-06-23.
+    # S&P needs no correction: its issuer page, read by hand on 2026-12-26, still says B, stable, both dated
+    # 2023-09-27 (last review 2026-10-13); the 2024-01-08 in the table is the release that affirmed them.
+    "Caliber Collision": {
+        "Moody's rating": "B2", "Moody's outlook": "stable", "Moody's date": "2026-06-23",
+        "Moody's url": "https://www.moodys.com/credit-ratings/Wand-NewCo-3-Inc-credit-rating-830743342"},
+}
+
 # Store counts as the 10-Q words them; the captured numbers are added up. SEC's structured data
 # has none for these two (O'Reilly's NumberOfStores stops at 2018, Target never tagged it).
 STORES_RE = {
@@ -75,6 +95,7 @@ def run(t: dict) -> dict:
         row[f"{s.agency} date"] = s.date or ""
         row[f"{s.agency} entity"] = s.rated_entity or ""
         row[f"{s.agency} url"] = s.url or ""
+    row.update(CORRECTIONS.get(t["tenant"], {}))
     row["news items"] = len(current.news)
     reports = {"current": current.model_dump()}
 
